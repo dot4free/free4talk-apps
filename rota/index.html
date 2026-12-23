@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <title>ROTA: Bend Gravity — Free4Talk Edition</title>
+    <link rel="stylesheet" href="./assets/style.css" />
+  </head>
+  <body>
+    <div id="rota-shell" class="rota-shell">
+      <header class="rota-bar">
+        <div class="bar-left">
+          <img
+            src="./icon.png"
+            alt=""
+            width="28"
+            height="28"
+            class="bar-icon"
+          />
+          <div class="bar-titles">
+            <h1 class="bar-title">ROTA</h1>
+            <span id="my-status-pill" class="my-status-pill">Loading...</span>
+          </div>
+        </div>
+
+        <div id="race-hud" class="race-hud" hidden>
+          <span id="race-badge" class="race-badge">First to 5 Gems</span>
+          <span id="race-clock" class="race-clock">0:00</span>
+        </div>
+
+        <div
+          id="room-racers"
+          class="room-racers"
+          aria-label="Room players and live progress"
+        ></div>
+
+        <div class="bar-actions toolbar">
+          <button
+            type="button"
+            id="mute-btn"
+            class="bar-btn"
+            aria-pressed="true"
+            aria-label="Toggle game audio"
+          >
+            Sound: Off
+          </button>
+          <button
+            type="button"
+            id="race-btn"
+            class="bar-btn bar-btn-accent"
+            aria-label="Open Room Race and Co-Hosts"
+          >
+            Race
+          </button>
+          <button
+            type="button"
+            id="help-btn"
+            class="bar-btn bar-btn-icon"
+            aria-label="Controls and how to play"
+          >
+            ?
+          </button>
+        </div>
+      </header>
+
+      <main class="stage-wrap">
+        <canvas id="canvas" tabindex="0">
+          HTML5 Canvas is required to run ROTA: Bend Gravity.
+        </canvas>
+
+        <div id="loader-overlay" class="loader-overlay">
+          <div class="loader-card">
+            <img
+              src="./icon.png"
+              alt="ROTA emblem"
+              width="56"
+              height="56"
+              class="loader-icon"
+            />
+            <h2 class="loader-title">ROTA: Bend Gravity</h2>
+            <p id="loader-status" class="loader-status">
+              Preparing Godot WebAssembly engine...
+            </p>
+            <div class="progress-track" aria-hidden="true">
+              <div id="progress-fill" class="progress-fill"></div>
+            </div>
+            <p class="loader-tip">
+              Audio starts muted for voice rooms — click Sound in the top bar anytime.
+            </p>
+          </div>
+        </div>
+
+        <div
+          id="winner-banner"
+          class="winner-banner"
+          role="status"
+          hidden
+        ></div>
+      </main>
+    </div>
+
+    <dialog
+      id="race-dialog"
+      class="rota-dialog"
+      closedby="any"
+      aria-labelledby="race-dialog-title"
+    >
+      <div class="dialog-head">
+        <h2 id="race-dialog-title">Room Race &amp; Standings</h2>
+        <button
+          type="button"
+          class="dialog-close"
+          data-close-dialog="race-dialog"
+          aria-label="Close room race dialog"
+        >
+          ✕
+        </button>
+      </div>
+      <div class="dialog-body">
+        <section class="standings-section" aria-labelledby="standings-heading">
+          <h3 id="standings-heading" class="section-title">Room Standings</h3>
+          <ul id="standings-list" class="standings-list"></ul>
+        </section>
+
+        <form id="race-form" class="race-form">
+          <p id="race-lock-note" class="lock-note" hidden>
+            Only the Room Owner or assigned Co-Hosts can launch or stop races.
+          </p>
+
+          <div class="field-row">
+            <label for="race-preset-select">Race Goal</label>
+            <select id="race-preset-select" name="presetId">
+              <option value="target_3">First to +3 Gems</option>
+              <option value="target_5" selected>First to +5 Gems</option>
+              <option value="target_10">First to +10 Gems</option>
+              <option value="sprint_180">3-Min Gem Rush</option>
+            </select>
+          </div>
+
+          <label class="check-row">
+            <input type="checkbox" id="race-warp-check" checked />
+            <span>Start racers together at Opening Stage</span>
+          </label>
+
+          <div id="cohost-section" class="cohost-section" hidden>
+            <h3 class="section-title">Co-Hosts (Owner Only)</h3>
+            <div id="cohost-list" class="cohost-list"></div>
+          </div>
+
+          <div class="dialog-actions">
+            <button
+              type="button"
+              id="stop-race-btn"
+              class="btn-secondary"
+              hidden
+            >
+              End Race
+            </button>
+            <button type="submit" id="start-race-btn" class="btn-primary">
+              Start Room Race
+            </button>
+          </div>
+        </form>
+      </div>
+    </dialog>
+
+    <dialog
+      id="help-dialog"
+      class="rota-dialog"
+      closedby="any"
+      aria-labelledby="help-dialog-title"
+    >
+      <div class="dialog-head">
+        <h2 id="help-dialog-title">ROTA Controls &amp; Room Mode</h2>
+        <button
+          type="button"
+          class="dialog-close"
+          data-close-dialog="help-dialog"
+          aria-label="Close help dialog"
+        >
+          ✕
+        </button>
+      </div>
+      <div class="dialog-body help-copy">
+        <p class="help-intro">
+          Walk up walls, spin gravity 90° around corners, push weighted blocks,
+          and grab glowing Gems!
+        </p>
+        <ul class="controls-list">
+          <li><strong>Move / Menus:</strong> Arrow Keys or WASD</li>
+          <li><strong>Jump / Confirm:</strong> Space or X</li>
+          <li><strong>Grab / Spin Box:</strong> C</li>
+          <li><strong>Zoom Camera:</strong> Z</li>
+          <li><strong>Restart Stage:</strong> R &nbsp;|&nbsp; <strong>Pause:</strong> Esc</li>
+          <li>
+            <strong>Mobile / Touch:</strong> Built-in D-Pad and buttons appear
+            automatically on touchscreens (or toggle in Options).
+          </li>
+        </ul>
+        <p class="help-intro">
+          <strong>Room Race:</strong> Everyone in the Free4Talk room sees each
+          player’s live Stage &amp; Gems in the top strip. Owner &amp; Co-Hosts
+          still compete as normal players and can launch synced Gem Races.
+        </p>
+      </div>
+      <div class="dialog-actions">
+        <button
+          type="button"
+          class="btn-primary"
+          data-close-dialog="help-dialog"
+        >
+          Back to Game
+        </button>
+      </div>
+    </dialog>
+
+    <div
+      id="live-announcer"
+      class="visually-hidden"
+      aria-live="polite"
+      aria-atomic="true"
+    ></div>
+
+    <script type="module" src="./assets/shell.js"></script>
+  </body>
+</html>
