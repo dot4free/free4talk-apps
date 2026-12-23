@@ -93,6 +93,28 @@ if (window.webkitAudioContext) {
   window.webkitAudioContext = wrapAudioConstructor(window.webkitAudioContext);
 }
 
+function isLowPowerDevice() {
+  const cores = Number(navigator.hardwareConcurrency || 0);
+  const mem = Number(navigator.deviceMemory || 0);
+  const coarse =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches;
+  const ua = String(navigator.userAgent || '').toLowerCase();
+  const mobileUa = /android|iphone|ipad|ipod|mobile/.test(ua);
+  const saveData = Boolean(
+    navigator.connection && navigator.connection.saveData,
+  );
+  return (
+    mobileUa ||
+    coarse ||
+    saveData ||
+    (cores > 0 && cores <= 4) ||
+    (mem > 0 && mem <= 4)
+  );
+}
+
+const lowPowerMode = isLowPowerDevice();
+
 let userMuted = typeof appCache.userMuted === 'boolean' ? appCache.userMuted : false;
 let systemMuted = false;
 let showGhosts = typeof appCache.showGhosts === 'boolean' ? appCache.showGhosts : true;
@@ -182,8 +204,12 @@ function showStageNotice(text) {
 // Godot <-> Free4Talk JS Bridge read by src/autoload/Free4TalkBridge.gd
 const godotCommandQueue = [];
 let lastPoseSentAt = 0;
+let lastPolledMuted = null;
+let lastPolledGhostsFlag = null;
+let lastPolledHadPeers = false;
 
 window.__f4tRota = {
+  isLowPowerDevice: () => lowPowerMode,
   isMuted: () => isEffectivelyMuted(),
   showGhosts,
   isTouchEnabled: () => touchEnabled,
@@ -206,6 +232,27 @@ window.__f4tRota = {
     appCache.godotProgress ? JSON.stringify(appCache.godotProgress) : '',
   consumeCommand: () =>
     godotCommandQueue.length > 0 ? String(godotCommandQueue.shift()) : '',
+  pollTick: () => {
+    const m = isEffectivelyMuted();
+    const g = Boolean(showGhosts);
+    const cmd =
+      godotCommandQueue.length > 0 ? String(godotCommandQueue.shift()) : '';
+    const ghosts = g ? room.getRemoteGhosts(Date.now()) : [];
+    const hasPeers = ghosts.length > 0;
+    if (
+      cmd === '' &&
+      m === lastPolledMuted &&
+      g === lastPolledGhostsFlag &&
+      !hasPeers &&
+      !lastPolledHadPeers
+    ) {
+      return '';
+    }
+    lastPolledMuted = m;
+    lastPolledGhostsFlag = g;
+    lastPolledHadPeers = hasPeers;
+    return JSON.stringify({ m, g, c: cmd, p: ghosts });
+  },
   onGameState: (payload) => {
     room.updateLocalGameState(payload, Date.now());
     flushRoomOutbox();
@@ -942,6 +989,9 @@ async function launchGodotGame() {
       onProgress: updateLoaderProgress,
     });
 
+    const maxBackingW = lowPowerMode ? 960 : 1280;
+    const maxBackingH = lowPowerMode ? 540 : 720;
+    const dprCap = lowPowerMode ? 1 : 1.25;
     const syncCanvasBackingSize = () => {
       const wrap = el.canvas.parentElement;
       if (!wrap) return;
@@ -957,9 +1007,13 @@ async function launchGodotGame() {
       el.canvas.style.width = `${fitW}px`;
       el.canvas.style.height = `${fitH}px`;
 
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const w = Math.max(Math.floor(fitW * dpr), 320);
-      const h = Math.max(Math.floor(fitH * dpr), 180);
+      const dpr = Math.min(window.devicePixelRatio || 1, dprCap);
+      let w = Math.max(Math.floor(fitW * dpr), 320);
+      let h = Math.max(Math.floor(fitH * dpr), 180);
+      if (w > maxBackingW) {
+        w = maxBackingW;
+        h = maxBackingH;
+      }
       if (el.canvas.width !== w || el.canvas.height !== h) {
         el.canvas.width = w;
         el.canvas.height = h;
