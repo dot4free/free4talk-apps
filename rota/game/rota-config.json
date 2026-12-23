@@ -1,10 +1,10 @@
-{
+﻿{
   "args": [],
   "canvasResizePolicy": 0,
   "executable": "./game/rota",
   "experimentalVK": false,
   "fileSizes": {
-    "./game/rota.pck": 34028224,
+    "./game/rota.pck": 34038912,
     "./game/rota.wasm": 19796835
   },
   "focusCanvas": true,

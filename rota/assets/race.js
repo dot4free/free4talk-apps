@@ -3,11 +3,80 @@ export const ROLE = {
   GUEST: 'GUEST',
 };
 
-export const RACE_PRESETS = {
-  sprint_180: { label: '3-Min Gem Rush', kind: 'timed', durationSec: 180, targetGems: 0 },
-  target_3: { label: 'First to 3 Gems', kind: 'target', durationSec: 600, targetGems: 3 },
-  target_5: { label: 'First to 5 Gems', kind: 'target', durationSec: 600, targetGems: 5 },
-  target_10: { label: 'First to 10 Gems', kind: 'target', durationSec: 900, targetGems: 10 },
+export const RACER_COLORS = [
+  '#38bdf8', // Sky
+  '#facc15', // Gold
+  '#fb7185', // Coral
+  '#34d399', // Mint
+  '#c084fc', // Violet
+  '#a3e635', // Lime
+];
+
+export const RACE_COURSES = {
+  grass_cup: {
+    id: 'grass_cup',
+    label: 'Grassland Cup (5 Stages)',
+    kind: 'cup',
+    targetGems: 5,
+    durationSec: 600,
+    stages: [
+      'res://src/map/worlds/1/2.tscn',
+      'res://src/map/worlds/1/3.tscn',
+      'res://src/map/worlds/1/4.tscn',
+      'res://src/map/worlds/1/5.tscn',
+      'res://src/map/worlds/1/7.tscn',
+    ],
+  },
+  stone_cup: {
+    id: 'stone_cup',
+    label: 'Stone Spire Cup (5 Stages)',
+    kind: 'cup',
+    targetGems: 5,
+    durationSec: 600,
+    stages: [
+      'res://src/map/worlds/2/1.tscn',
+      'res://src/map/worlds/2/2.tscn',
+      'res://src/map/worlds/2/3.tscn',
+      'res://src/map/worlds/2/4.tscn',
+      'res://src/map/worlds/2/5.tscn',
+    ],
+  },
+  cacti_cup: {
+    id: 'cacti_cup',
+    label: 'Sunset Sands Cup (5 Stages)',
+    kind: 'cup',
+    targetGems: 5,
+    durationSec: 600,
+    stages: [
+      'res://src/map/worlds/3/1.tscn',
+      'res://src/map/worlds/3/2.tscn',
+      'res://src/map/worlds/3/3.tscn',
+      'res://src/map/worlds/3/4.tscn',
+      'res://src/map/worlds/3/5.tscn',
+    ],
+  },
+  snow_cup: {
+    id: 'snow_cup',
+    label: 'Crystal Snow Cup (5 Stages)',
+    kind: 'cup',
+    targetGems: 5,
+    durationSec: 600,
+    stages: [
+      'res://src/map/worlds/2A/1.tscn',
+      'res://src/map/worlds/2A/2.tscn',
+      'res://src/map/worlds/2A/4.tscn',
+      'res://src/map/worlds/2A/5.tscn',
+      'res://src/map/worlds/2A/6.tscn',
+    ],
+  },
+  gem_hunt: {
+    id: 'gem_hunt',
+    label: 'Open Hunt (First to 5 Gems)',
+    kind: 'hunt',
+    targetGems: 5,
+    durationSec: 300,
+    stages: [],
+  },
 };
 
 export function formatMapLabel(rawMapName, csfn = '') {
@@ -22,11 +91,11 @@ export function formatMapLabel(rawMapName, csfn = '') {
     return `W${mapName.replace('/', '-')}`;
   }
   if (typeof csfn === 'string') {
-    if (csfn.includes('MenuTitle')) return 'Title';
+    if (csfn.includes('MenuTitle')) return 'Lobby';
     if (csfn.includes('Splash')) return 'Boot';
     if (csfn.includes('arcade')) return 'Arcade';
   }
-  return 'Exploring';
+  return 'Lobby';
 }
 
 export function formatDuration(seconds = 0) {
@@ -45,7 +114,10 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
     participants: [{ id: 'local-player', role: ROLE.OWNER }],
     displayMode: 'NORMAL',
 
-    // Local telemetry from Godot Free4TalkBridge
+    // Lobby ready flags { [id]: boolean }
+    readyMap: {},
+
+    // Local telemetry pushed by Free4TalkBridge.gd
     localGame: {
       csfn: '',
       mapName: '',
@@ -53,82 +125,117 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
       clockRank: 0,
       saveTime: 0,
       saveSlot: -1,
-      isArcade: false,
+      cupActive: false,
+      cupIndex: 0,
+      cupTotal: 0,
+      cupGems: 0,
+      cupFinished: false,
+      raceId: '',
     },
 
-    // Room participant game telemetry { [id]: { mapLabel, gemCount, clockRank, saveTime, raceStartGems, raceGems } }
+    // All connected participants telemetry { [id]: { ... } }
     playerStats: {},
 
-    // Room Race state
+    // Live Ghost poses { [id]: { id, m, x, y, d, fx, w, j, c, lbl, seenAt } }
+    remotePoses: {},
+
+    // Room Race Session state
     race: {
       active: false,
-      presetId: 'target_5',
-      warpOnStart: true,
+      courseId: 'grass_cup',
       raceId: '',
       startedAt: 0,
-      endsAt: 0,
+      countdownEndsAt: 0,
       winnerId: '',
       winnerTimeMs: 0,
     },
 
-    outbox: [],
-    godotCommands: [],
+    outbox: [], // { protocol: 'TCP'|'UDP', to: 'ALL'|string, payload: object }
+    godotCommands: [], // JSON command strings consumed by Free4TalkBridge.gd
   };
 
-  const queueMessage = (to, payload) => {
-    state.outbox.push({ to, payload });
+  const queueTcp = (to, payload) => {
+    state.outbox.push({ protocol: 'TCP', to, payload });
   };
+
+  const queueUdp = (to, payload) => {
+    state.outbox.push({ protocol: 'UDP', to, payload });
+  };
+
+  const getActiveIds = () => state.participants.map((p) => p.id);
 
   const isOwner = (actorId = state.me.id) => {
     if (!state.isEmbedded) return true;
-    return Boolean(actorId && actorId === state.ownerId);
+    const aid = actorId != null ? String(actorId) : '';
+    if (!aid) return false;
+    return aid === state.ownerId;
   };
 
   const canManageRoom = (actorId = state.me.id) => {
     if (!state.isEmbedded) return true;
-    if (!actorId) return false;
-    return actorId === state.ownerId || state.coOwners.includes(actorId);
+    const aid = actorId != null ? String(actorId) : '';
+    if (!aid) return false;
+    if (aid === state.ownerId || state.coOwners.includes(aid)) return true;
+
+    // Fallback resilience if Host left room without leaving an active Co-Host
+    const activeIds = getActiveIds();
+    const ownerOnline = state.ownerId && activeIds.includes(state.ownerId);
+    if (!ownerOnline) {
+      const onlineCoHost = state.coOwners.find((id) => activeIds.includes(id));
+      if (onlineCoHost) return aid === onlineCoHost;
+      if (activeIds.length > 0) return aid === activeIds[0];
+    }
+    return false;
+  };
+
+  const getColorSlot = (id) => {
+    const idx = state.participants.findIndex((p) => p.id === String(id));
+    return idx >= 0 ? idx % RACER_COLORS.length : 0;
+  };
+
+  const getPlayerShortTag = (id) => {
+    const idx = state.participants.findIndex((p) => p.id === String(id));
+    return idx >= 0 ? `P${idx + 1}` : 'P';
   };
 
   const ensureStat = (id) => {
-    if (!id) return null;
-    if (!state.playerStats[id]) {
-      state.playerStats[id] = {
-        mapLabel: 'Title',
+    const sid = id != null ? String(id) : '';
+    if (!sid) return null;
+    if (!state.playerStats[sid]) {
+      state.playerStats[sid] = {
+        mapName: '',
+        mapLabel: 'Lobby',
         gemCount: 0,
-        clockRank: 0,
-        saveTime: 0,
-        raceStartGems: 0,
         raceGems: 0,
+        cupIndex: 0,
+        cupTotal: 0,
+        cupFinished: false,
+        finishTimeMs: 0,
+        saveTime: 0,
       };
     }
-    return state.playerStats[id];
-  };
-
-  const recomputeRaceGems = (id) => {
-    const stat = ensureStat(id);
-    if (!stat) return;
-    stat.raceGems = Math.max(0, (stat.gemCount || 0) - (stat.raceStartGems || 0));
+    return state.playerStats[sid];
   };
 
   const setMe = (meData) => {
-    if (!meData || !meData.id) return;
+    if (!meData || meData.id == null) return;
     const prevId = state.me.id;
-    state.me = {
-      id: String(meData.id),
-      role: meData.role === ROLE.OWNER ? ROLE.OWNER : ROLE.GUEST,
-    };
-    if (state.me.role === ROLE.OWNER) {
-      state.ownerId = state.me.id;
+    const nextId = String(meData.id);
+    const nextRole = meData.role === ROLE.OWNER ? ROLE.OWNER : ROLE.GUEST;
+    state.me = { id: nextId, role: nextRole };
+
+    if (nextRole === ROLE.OWNER) {
+      state.ownerId = nextId;
     } else if (prevId === 'local-player') {
       state.ownerId = '';
     }
-    ensureStat(state.me.id);
-    if (!state.participants.some((p) => p.id === state.me.id)) {
+
+    ensureStat(nextId);
+    if (!state.participants.some((p) => p.id === nextId)) {
       if (prevId === 'local-player') {
-        state.participants = [{ id: state.me.id, role: state.me.role }];
+        state.participants = [{ id: nextId, role: nextRole }];
       } else {
-        state.participants.push({ id: state.me.id, role: state.me.role });
+        state.participants.push({ id: nextId, role: nextRole });
       }
     }
   };
@@ -136,12 +243,14 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
   const setParticipantList = (list = []) => {
     const normalized = Array.isArray(list)
       ? list
-          .filter((p) => p && p.id)
+          .filter((p) => p && p.id != null)
           .map((p) => ({
             id: String(p.id),
             role: p.role === ROLE.OWNER ? ROLE.OWNER : ROLE.GUEST,
           }))
       : [];
+
+    const prevIds = new Set(state.participants.map((p) => p.id));
 
     if (normalized.length === 0) {
       if (state.me.id && state.me.id !== 'local-player') {
@@ -155,7 +264,33 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
     if (ownerEntry) {
       state.ownerId = ownerEntry.id;
     }
-    normalized.forEach((p) => ensureStat(p.id));
+
+    let hasNewJoiner = false;
+    normalized.forEach((p) => {
+      ensureStat(p.id);
+      if (!prevIds.has(p.id) && p.id !== state.me.id) {
+        hasNewJoiner = true;
+      }
+    });
+
+    // Proactively sync room state when peers appear in PARTICIPANT_LIST
+    if (hasNewJoiner && canManageRoom(state.me.id)) {
+      queueTcp('ALL', {
+        cmd: 'ROOM_SYNC',
+        ownerId: state.ownerId,
+        coOwners: state.coOwners.slice(),
+        readyMap: { ...state.readyMap },
+        race: { ...state.race },
+      });
+    }
+
+    // Prune vanished peers' ghosts
+    const activeSet = new Set(normalized.map((p) => p.id));
+    Object.keys(state.remotePoses).forEach((pid) => {
+      if (!activeSet.has(pid)) {
+        delete state.remotePoses[pid];
+      }
+    });
   };
 
   const updateLocalGameState = (raw, now = Date.now()) => {
@@ -167,129 +302,211 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
       clockRank: Math.max(0, Number(raw.clockRank) || 0),
       saveTime: Math.max(0, Number(raw.saveTime) || 0),
       saveSlot: typeof raw.saveSlot === 'number' ? raw.saveSlot : -1,
-      isArcade: Boolean(raw.isArcade),
+      cupActive: Boolean(raw.cupActive),
+      cupIndex: Math.max(0, Number(raw.cupIndex) || 0),
+      cupTotal: Math.max(0, Number(raw.cupTotal) || 0),
+      cupGems: Math.max(0, Number(raw.cupGems) || 0),
+      cupFinished: Boolean(raw.cupFinished),
+      raceId: String(raw.raceId || ''),
     };
+
     const nextLabel = formatMapLabel(next.mapName, next.csfn);
     const stat = ensureStat(state.me.id);
-    const prevGems = stat.gemCount;
-    const prevLabel = stat.mapLabel;
+    const prevSig = `${stat.mapLabel}|${stat.gemCount}|${stat.raceGems}|${stat.cupIndex}|${stat.cupFinished}`;
 
     state.localGame = next;
+    stat.mapName = next.mapName;
     stat.mapLabel = nextLabel;
     stat.gemCount = next.gemCount;
-    stat.clockRank = next.clockRank;
     stat.saveTime = next.saveTime;
-    recomputeRaceGems(state.me.id);
 
-    // Check target gem race win cleanly
-    const preset = RACE_PRESETS[state.race.presetId] || RACE_PRESETS.target_5;
-    if (
-      state.race.active &&
-      !state.race.winnerId &&
-      preset.kind === 'target' &&
-      stat.raceGems >= preset.targetGems
-    ) {
-      state.race.winnerId = state.me.id;
-      state.race.winnerTimeMs = Math.max(0, now - state.race.startedAt);
-      queueMessage('ALL', {
-        cmd: 'RACE_WINNER',
-        raceId: state.race.raceId,
-        winnerId: state.me.id,
-        winnerTimeMs: state.race.winnerTimeMs,
-      });
+    const matchRace = !next.raceId || !state.race.raceId || next.raceId === state.race.raceId;
+    if (state.race.active && matchRace) {
+      stat.raceGems = next.cupGems;
+      stat.cupIndex = next.cupIndex;
+      stat.cupTotal = next.cupTotal;
+
+      const course = RACE_COURSES[state.race.courseId] || RACE_COURSES.grass_cup;
+      const hitGoal =
+        (course.kind === 'cup' && next.cupFinished) ||
+        (course.kind === 'hunt' && next.cupGems >= course.targetGems);
+
+      if (hitGoal && !stat.cupFinished) {
+        stat.cupFinished = true;
+        stat.finishTimeMs = Math.max(100, now - state.race.startedAt);
+        if (!state.race.winnerId) {
+          state.race.winnerId = state.me.id;
+          state.race.winnerTimeMs = stat.finishTimeMs;
+          queueTcp('ALL', {
+            cmd: 'RACE_FINISH',
+            raceId: state.race.raceId,
+            winnerId: state.me.id,
+            finishTimeMs: stat.finishTimeMs,
+          });
+        }
+      }
     }
 
-    const changedImportant =
-      prevGems !== stat.gemCount || prevLabel !== stat.mapLabel;
-    if (changedImportant) {
-      queueMessage('ALL', {
+    const nextSig = `${stat.mapLabel}|${stat.gemCount}|${stat.raceGems}|${stat.cupIndex}|${stat.cupFinished}`;
+    if (nextSig !== prevSig) {
+      queueTcp('ALL', {
         cmd: 'PLAYER_STATE',
+        raceId: state.race.raceId,
+        mapName: stat.mapName,
         mapLabel: stat.mapLabel,
         gemCount: stat.gemCount,
-        clockRank: stat.clockRank,
-        saveTime: stat.saveTime,
+        raceGems: stat.raceGems,
+        cupIndex: stat.cupIndex,
+        cupTotal: stat.cupTotal,
+        cupFinished: stat.cupFinished,
+        finishTimeMs: stat.finishTimeMs,
       });
+      return true;
     }
-    return changedImportant;
+    return false;
+  };
+
+  const updateLocalPose = (pose, now = Date.now()) => {
+    if (!pose || typeof pose !== 'object' || !pose.m) return;
+    if (state.participants.length < 2) return;
+    queueUdp('ALL', {
+      cmd: 'POS',
+      m: String(pose.m),
+      x: Math.round(Number(pose.x) || 0),
+      y: Math.round(Number(pose.y) || 0),
+      d: Number(pose.d) || 0,
+      fx: Number(pose.fx) || 1,
+      w: Number(pose.w) || 0,
+      j: Number(pose.j) || 0,
+      t: now,
+    });
+  };
+
+  const setCourseChoice = (actorId, courseId) => {
+    if (!canManageRoom(actorId) || !RACE_COURSES[courseId]) return false;
+    state.race.courseId = courseId;
+    queueTcp('ALL', {
+      cmd: 'COURSE_SELECTED',
+      courseId,
+    });
+    return true;
+  };
+
+  const toggleReady = (actorId = state.me.id) => {
+    const sid = String(actorId);
+    if (!sid) return false;
+    state.readyMap[sid] = !state.readyMap[sid];
+    queueTcp('ALL', {
+      cmd: 'READY_STATUS',
+      ready: Boolean(state.readyMap[sid]),
+    });
+    return true;
   };
 
   const setCoOwners = (actorId, coOwnerIds) => {
     if (!isOwner(actorId)) return false;
-    const activeIds = new Set(state.participants.map((p) => p.id));
+    const activeIds = new Set(getActiveIds());
     state.coOwners = (Array.isArray(coOwnerIds) ? coOwnerIds : [])
       .map(String)
       .filter((id) => id !== state.ownerId && activeIds.has(id));
-    queueMessage('ALL', {
+    queueTcp('ALL', {
       cmd: 'HOST_ROSTER',
       coOwners: state.coOwners.slice(),
     });
     return true;
   };
 
-  const startRace = (actorId, { presetId = 'target_5', warpOnStart = true } = {}, now = Date.now()) => {
+  const startRace = (actorId = state.me.id, courseIdInput, now = Date.now()) => {
     if (!canManageRoom(actorId)) return false;
-    const preset = RACE_PRESETS[presetId] ? presetId : 'target_5';
-    const meta = RACE_PRESETS[preset];
+    const courseId = RACE_COURSES[courseIdInput]
+      ? courseIdInput
+      : state.race.courseId || 'grass_cup';
+    const course = RACE_COURSES[courseId];
     const raceId = `race-${now}`;
+    const countdownMs = 3000;
 
     state.race = {
       active: true,
-      presetId: preset,
-      warpOnStart: Boolean(warpOnStart),
+      courseId,
       raceId,
-      startedAt: now,
-      endsAt: meta.kind === 'timed' ? now + meta.durationSec * 1000 : 0,
+      startedAt: now + countdownMs,
+      countdownEndsAt: now + countdownMs,
       winnerId: '',
       winnerTimeMs: 0,
     };
 
     state.participants.forEach((p) => {
       const s = ensureStat(p.id);
-      s.raceStartGems = s.gemCount || 0;
       s.raceGems = 0;
+      s.cupIndex = 0;
+      s.cupTotal = course.stages.length;
+      s.cupFinished = false;
+      s.finishTimeMs = 0;
+      state.readyMap[p.id] = false;
     });
 
-    state.godotCommands.push(warpOnStart ? 'START_RACE' : 'JOIN_FROM_TITLE');
+    state.godotCommands.push(
+      JSON.stringify({
+        cmd: 'START_COURSE',
+        raceId,
+        courseId,
+        stages: course.stages,
+      })
+    );
 
-    queueMessage('ALL', {
+    queueTcp('ALL', {
       cmd: 'RACE_STARTED',
       raceId,
-      presetId: preset,
-      warpOnStart: Boolean(warpOnStart),
+      courseId,
       startedAt: state.race.startedAt,
-      endsAt: state.race.endsAt,
+      countdownEndsAt: state.race.countdownEndsAt,
     });
     return true;
   };
 
-  const stopRace = (actorId) => {
+  const stopRace = (actorId = state.me.id) => {
     if (!canManageRoom(actorId)) return false;
     state.race.active = false;
-    queueMessage('ALL', { cmd: 'RACE_STOPPED', raceId: state.race.raceId });
+    state.godotCommands.push(JSON.stringify({ cmd: 'STOP_RACE' }));
+    queueTcp('ALL', {
+      cmd: 'RACE_STOPPED',
+      raceId: state.race.raceId,
+    });
     return true;
   };
 
-  const onPeerReady = (peerId) => {
+  const onPeerReady = (rawPeerId) => {
+    const peerId = rawPeerId != null ? String(rawPeerId) : '';
     if (!peerId || peerId === state.me.id) return;
+
     const myStat = ensureStat(state.me.id);
-    queueMessage(peerId, {
+    queueTcp(peerId, {
       cmd: 'PLAYER_STATE',
+      raceId: state.race.raceId,
+      mapName: myStat.mapName,
       mapLabel: myStat.mapLabel,
       gemCount: myStat.gemCount,
-      clockRank: myStat.clockRank,
-      saveTime: myStat.saveTime,
+      raceGems: myStat.raceGems,
+      cupIndex: myStat.cupIndex,
+      cupTotal: myStat.cupTotal,
+      cupFinished: myStat.cupFinished,
+      finishTimeMs: myStat.finishTimeMs,
     });
-    if (isOwner(state.me.id)) {
-      queueMessage(peerId, {
+    if (canManageRoom(state.me.id)) {
+      queueTcp(peerId, {
         cmd: 'ROOM_SYNC',
+        ownerId: state.ownerId,
         coOwners: state.coOwners.slice(),
+        readyMap: { ...state.readyMap },
         race: { ...state.race },
       });
     }
   };
 
-  const handleRemoteMessage = (fromId, rawData, now = Date.now()) => {
+  const handleRemoteMessage = (rawFromId, rawData, now = Date.now()) => {
+    const fromId = rawFromId != null ? String(rawFromId) : '';
     if (!fromId || fromId === state.me.id) return;
+
     let msg = rawData;
     if (typeof rawData === 'string') {
       try {
@@ -301,76 +518,124 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
     if (!msg || typeof msg !== 'object' || typeof msg.cmd !== 'string') return;
 
     switch (msg.cmd) {
+      case 'POS': {
+        if (typeof msg.m !== 'string') return;
+        state.remotePoses[fromId] = {
+          id: fromId,
+          m: msg.m,
+          x: Number(msg.x) || 0,
+          y: Number(msg.y) || 0,
+          d: Number(msg.d) || 0,
+          fx: Number(msg.fx) || 1,
+          w: Number(msg.w) || 0,
+          j: Number(msg.j) || 0,
+          c: getColorSlot(fromId),
+          lbl: getPlayerShortTag(fromId),
+          seenAt: now,
+        };
+        break;
+      }
       case 'HOST_ROSTER': {
         if (!isOwner(fromId)) return;
         state.coOwners = Array.isArray(msg.coOwners) ? msg.coOwners.map(String) : [];
         break;
       }
-      case 'PLAYER_STATE': {
-        const stat = ensureStat(fromId);
-        stat.mapLabel = String(msg.mapLabel || 'Exploring');
-        stat.gemCount = Math.max(0, Number(msg.gemCount) || 0);
-        stat.clockRank = Math.max(0, Number(msg.clockRank) || 0);
-        stat.saveTime = Math.max(0, Number(msg.saveTime) || 0);
-        recomputeRaceGems(fromId);
-
-        const preset = RACE_PRESETS[state.race.presetId] || RACE_PRESETS.target_5;
-        if (
-          state.race.active &&
-          !state.race.winnerId &&
-          preset.kind === 'target' &&
-          stat.raceGems >= preset.targetGems
-        ) {
-          state.race.winnerId = fromId;
-          state.race.winnerTimeMs = Math.max(0, now - state.race.startedAt);
+      case 'COURSE_SELECTED': {
+        if (!canManageRoom(fromId)) return;
+        if (RACE_COURSES[msg.courseId]) {
+          state.race.courseId = msg.courseId;
         }
         break;
       }
+      case 'READY_STATUS': {
+        state.readyMap[fromId] = Boolean(msg.ready);
+        break;
+      }
       case 'ROOM_SYNC': {
-        if (!isOwner(fromId)) return;
+        if (!canManageRoom(fromId) && fromId !== state.ownerId) return;
+        if (msg.ownerId && !state.ownerId) state.ownerId = String(msg.ownerId);
         if (Array.isArray(msg.coOwners)) state.coOwners = msg.coOwners.map(String);
+        if (msg.readyMap && typeof msg.readyMap === 'object') {
+          state.readyMap = { ...state.readyMap, ...msg.readyMap };
+        }
         if (msg.race && typeof msg.race === 'object') {
+          const prevActive = state.race.active;
+          const prevId = state.race.raceId;
           state.race = { ...state.race, ...msg.race };
-          if (state.race.active) {
-            state.participants.forEach((p) => {
-              const s = ensureStat(p.id);
-              s.raceStartGems = s.gemCount || 0;
-              s.raceGems = 0;
-            });
+          if (state.race.active && (!prevActive || state.race.raceId !== prevId)) {
+            const course = RACE_COURSES[state.race.courseId] || RACE_COURSES.grass_cup;
+            state.godotCommands.push(
+              JSON.stringify({
+                cmd: 'START_COURSE',
+                raceId: state.race.raceId,
+                courseId: state.race.courseId,
+                stages: course.stages,
+              })
+            );
           }
+        }
+        break;
+      }
+      case 'PLAYER_STATE': {
+        const stat = ensureStat(fromId);
+        stat.mapName = String(msg.mapName || '');
+        stat.mapLabel = String(msg.mapLabel || 'Exploring');
+        stat.gemCount = Math.max(0, Number(msg.gemCount) || 0);
+        if (!msg.raceId || msg.raceId === state.race.raceId) {
+          stat.raceGems = Math.max(0, Number(msg.raceGems) || 0);
+          stat.cupIndex = Math.max(0, Number(msg.cupIndex) || 0);
+          stat.cupTotal = Math.max(0, Number(msg.cupTotal) || 0);
+          stat.cupFinished = Boolean(msg.cupFinished);
+          stat.finishTimeMs = Math.max(0, Number(msg.finishTimeMs) || 0);
         }
         break;
       }
       case 'RACE_STARTED': {
         if (!canManageRoom(fromId)) return;
+        const courseId = RACE_COURSES[msg.courseId] ? msg.courseId : 'grass_cup';
+        const course = RACE_COURSES[courseId];
         state.race = {
           active: true,
-          presetId: RACE_PRESETS[msg.presetId] ? msg.presetId : 'target_5',
-          warpOnStart: Boolean(msg.warpOnStart),
+          courseId,
           raceId: String(msg.raceId || ''),
-          startedAt: Number(msg.startedAt) || now,
-          endsAt: Number(msg.endsAt) || 0,
+          startedAt: Number(msg.startedAt) || now + 3000,
+          countdownEndsAt: Number(msg.countdownEndsAt) || now + 3000,
           winnerId: '',
           winnerTimeMs: 0,
         };
         state.participants.forEach((p) => {
           const s = ensureStat(p.id);
-          s.raceStartGems = s.gemCount || 0;
           s.raceGems = 0;
+          s.cupIndex = 0;
+          s.cupTotal = course.stages.length;
+          s.cupFinished = false;
+          s.finishTimeMs = 0;
+          state.readyMap[p.id] = false;
         });
-        state.godotCommands.push(msg.warpOnStart ? 'START_RACE' : 'JOIN_FROM_TITLE');
+        state.godotCommands.push(
+          JSON.stringify({
+            cmd: 'START_COURSE',
+            raceId: state.race.raceId,
+            courseId,
+            stages: course.stages,
+          })
+        );
         break;
       }
       case 'RACE_STOPPED': {
         if (!canManageRoom(fromId)) return;
         state.race.active = false;
+        state.godotCommands.push(JSON.stringify({ cmd: 'STOP_RACE' }));
         break;
       }
-      case 'RACE_WINNER': {
+      case 'RACE_FINISH': {
         if (!state.race.active || state.race.winnerId) return;
         if (msg.raceId !== state.race.raceId) return;
         state.race.winnerId = fromId;
-        state.race.winnerTimeMs = Math.max(0, Number(msg.winnerTimeMs) || 0);
+        state.race.winnerTimeMs = Math.max(100, Number(msg.finishTimeMs) || 0);
+        const s = ensureStat(fromId);
+        s.cupFinished = true;
+        s.finishTimeMs = state.race.winnerTimeMs;
         break;
       }
       default:
@@ -378,33 +643,45 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
     }
   };
 
-  const getRankedPlayers = () =>
-    state.participants
+  const getRankedPlayers = () => {
+    const course = RACE_COURSES[state.race.courseId] || RACE_COURSES.grass_cup;
+    return state.participants
       .map((p) => ({
         ...p,
         ...(ensureStat(p.id) || {}),
+        colorHex: RACER_COLORS[getColorSlot(p.id)],
+        shortTag: getPlayerShortTag(p.id),
         isHost: p.role === ROLE.OWNER,
         isCoHost: state.coOwners.includes(p.id),
+        isReady: Boolean(state.readyMap[p.id]),
       }))
       .sort((a, b) => {
         if (state.race.active) {
+          if (a.cupFinished !== b.cupFinished) return a.cupFinished ? -1 : 1;
+          if (a.cupFinished && b.cupFinished) {
+            return a.finishTimeMs - b.finishTimeMs;
+          }
           if (b.raceGems !== a.raceGems) return b.raceGems - a.raceGems;
+          if (course.kind === 'cup' && b.cupIndex !== a.cupIndex) {
+            return b.cupIndex - a.cupIndex;
+          }
         }
         if (b.gemCount !== a.gemCount) return b.gemCount - a.gemCount;
         return a.saveTime - b.saveTime;
       });
+  };
 
-  const tick = (now = Date.now()) => {
-    if (
-      state.race.active &&
-      !state.race.winnerId &&
-      state.race.endsAt > 0 &&
-      now >= state.race.endsAt
-    ) {
-      const top = getRankedPlayers()[0];
-      state.race.winnerId = top ? top.id : state.me.id;
-      state.race.winnerTimeMs = Math.max(0, now - state.race.startedAt);
-    }
+  const getRemoteGhosts = (now = Date.now()) => {
+    const out = [];
+    Object.keys(state.remotePoses).forEach((pid) => {
+      const p = state.remotePoses[pid];
+      if (now - p.seenAt > 6000) {
+        delete state.remotePoses[pid];
+      } else {
+        out.push(p);
+      }
+    });
+    return out;
   };
 
   const drainOutbox = () => state.outbox.splice(0, state.outbox.length);
@@ -418,13 +695,16 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
     setMe,
     setParticipantList,
     updateLocalGameState,
+    updateLocalPose,
+    setCourseChoice,
+    toggleReady,
     setCoOwners,
     startRace,
     stopRace,
     onPeerReady,
     handleRemoteMessage,
     getRankedPlayers,
-    tick,
+    getRemoteGhosts,
     drainOutbox,
     drainGodotCommands,
   };

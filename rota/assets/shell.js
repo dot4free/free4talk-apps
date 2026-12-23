@@ -1,6 +1,6 @@
 import { createFree4TalkClient } from './free4talk.js';
 import {
-  RACE_PRESETS,
+  RACE_COURSES,
   ROLE,
   createRotaRoomController,
   formatDuration,
@@ -14,30 +14,36 @@ const el = {
   raceHud: document.getElementById('race-hud'),
   raceBadge: document.getElementById('race-badge'),
   raceClock: document.getElementById('race-clock'),
-  roomRacers: document.getElementById('room-racers'),
   muteBtn: document.getElementById('mute-btn'),
-  raceBtn: document.getElementById('race-btn'),
+  ghostBtn: document.getElementById('ghost-btn'),
+  panelToggleBtn: document.getElementById('panel-toggle-btn'),
   helpBtn: document.getElementById('help-btn'),
+  workspaceGrid: document.getElementById('workspace-grid'),
   canvas: document.getElementById('canvas'),
   loaderOverlay: document.getElementById('loader-overlay'),
   loaderStatus: document.getElementById('loader-status'),
   progressFill: document.getElementById('progress-fill'),
+  countdownOverlay: document.getElementById('countdown-overlay'),
+  countdownSub: document.getElementById('countdown-sub'),
+  countdownNum: document.getElementById('countdown-num'),
   winnerBanner: document.getElementById('winner-banner'),
-  raceDialog: document.getElementById('race-dialog'),
-  helpDialog: document.getElementById('help-dialog'),
+  stageNotice: document.getElementById('stage-notice'),
+  racePanel: document.getElementById('race-panel'),
+  raceStatePill: document.getElementById('race-state-pill'),
+  playerCountPill: document.getElementById('player-count-pill'),
+  courseSelect: document.getElementById('course-select'),
+  hostHint: document.getElementById('host-hint'),
+  startRaceBtn: document.getElementById('start-race-btn'),
+  readyBtn: document.getElementById('ready-btn'),
+  stopRaceBtn: document.getElementById('stop-race-btn'),
   standingsList: document.getElementById('standings-list'),
-  raceForm: document.getElementById('race-form'),
-  raceLockNote: document.getElementById('race-lock-note'),
-  racePresetSelect: document.getElementById('race-preset-select'),
-  raceWarpCheck: document.getElementById('race-warp-check'),
   cohostSection: document.getElementById('cohost-section'),
   cohostList: document.getElementById('cohost-list'),
-  startRaceBtn: document.getElementById('start-race-btn'),
-  stopRaceBtn: document.getElementById('stop-race-btn'),
+  helpDialog: document.getElementById('help-dialog'),
   liveAnnouncer: document.getElementById('live-announcer'),
 };
 
-// Track Web Audio contexts created by Godot WASM so MINIMIZED and Mute silence immediately
+// Track Web Audio contexts created by Godot WASM so MINIMIZED and Mute silence cleanly
 const trackedAudioContexts = [];
 function wrapAudioConstructor(Ctor) {
   if (!Ctor || Ctor.__f4tWrapped) return Ctor;
@@ -63,6 +69,8 @@ if (window.webkitAudioContext) {
 
 let userMuted = true;
 let systemMuted = false;
+let showGhosts = true;
+let noticeTimer = null;
 
 function isEffectivelyMuted() {
   return userMuted || systemMuted;
@@ -81,7 +89,7 @@ function syncWebAudioState() {
   }
 }
 
-function updateMuteUi() {
+function updateHeaderToggles() {
   const muted = isEffectivelyMuted();
   el.muteBtn.setAttribute('aria-pressed', muted ? 'true' : 'false');
   if (systemMuted) {
@@ -89,30 +97,64 @@ function updateMuteUi() {
   } else {
     el.muteBtn.textContent = userMuted ? 'Sound: Off' : 'Sound: On';
   }
+
+  el.ghostBtn.setAttribute('aria-pressed', showGhosts ? 'true' : 'false');
+  el.ghostBtn.textContent = showGhosts ? 'Ghosts: On' : 'Ghosts: Off';
+}
+
+function showStageNotice(text) {
+  if (!text) return;
+  el.stageNotice.hidden = false;
+  el.stageNotice.textContent = text;
+  if (noticeTimer) window.clearTimeout(noticeTimer);
+  noticeTimer = window.setTimeout(() => {
+    el.stageNotice.hidden = true;
+  }, 3200);
 }
 
 // Godot <-> Free4Talk JS Bridge read by src/autoload/Free4TalkBridge.gd
 const godotCommandQueue = [];
+let lastPoseSentAt = 0;
+
 window.__f4tRota = {
   isMuted: () => isEffectivelyMuted(),
+  showGhosts: true,
   consumeCommand: () =>
     godotCommandQueue.length > 0 ? String(godotCommandQueue.shift()) : '',
   onGameState: (payload) => {
     room.updateLocalGameState(payload, Date.now());
     flushRoomOutbox();
-    renderRoomHud();
+    renderAll();
+  },
+  onLocalPose: (pose) => {
+    const now = Date.now();
+    if (now - lastPoseSentAt < 75) return;
+    lastPoseSentAt = now;
+    room.updateLocalPose(pose, now);
+    flushRoomOutbox();
+  },
+  getRemoteGhostsJson: () => {
+    if (!showGhosts) return '';
+    const ghosts = room.getRemoteGhosts(Date.now());
+    if (ghosts.length === 0) return '';
+    return JSON.stringify(ghosts);
+  },
+  onNotice: (text) => {
+    showStageNotice(String(text || ''));
   },
 };
 
 function focusCanvas() {
-  if (!el.raceDialog.open && !el.helpDialog.open) {
+  if (!el.helpDialog.open) {
     window.requestAnimationFrame(() => el.canvas.focus());
   }
 }
 
 // Cached Free4Talk iframe containers so avatars/names never reload or flicker
-const stripChipMap = new Map();
+const racerCardMap = new Map();
+const cohostRowMap = new Map();
 let lastOrderSig = '';
+let lastCohostSig = '';
 let lastAnnouncement = '';
 
 function announce(text) {
@@ -121,7 +163,7 @@ function announce(text) {
   el.liveAnnouncer.textContent = text;
 }
 
-function createAvatarNode(id, size = '20px') {
+function createAvatarNode(id, size = '24px') {
   if (free4Talk.isEmbedded) {
     return free4Talk.createClientIframe('avatar', id, {
       width: size,
@@ -133,7 +175,7 @@ function createAvatarNode(id, size = '20px') {
   return span;
 }
 
-function createNameNode(id, width = '86px', fontSize = '12px') {
+function createNameNode(id, width = '112px', fontSize = '13px') {
   if (free4Talk.isEmbedded) {
     return free4Talk.createClientIframe('name', id, {
       color: '#f8fafc',
@@ -149,7 +191,7 @@ function createNameNode(id, width = '86px', fontSize = '12px') {
   }
   const span = document.createElement('span');
   const meId = room.getState().me.id;
-  span.textContent = id === meId ? 'You (Local)' : String(id).slice(0, 12);
+  span.textContent = id === meId ? 'You (Host)' : `Player ${String(id).slice(0, 6)}`;
   return span;
 }
 
@@ -158,49 +200,54 @@ function flushRoomOutbox() {
   const cmds = room.drainGodotCommands();
   for (let i = 0; i < cmds.length; i += 1) {
     godotCommandQueue.push(cmds[i]);
+    // Close any open modal & focus canvas immediately when a race starts
+    if (el.helpDialog.open) el.helpDialog.close();
+    focusCanvas();
   }
 
   const outbound = room.drainOutbox();
   if (!free4Talk.isEmbedded || outbound.length === 0) return;
+
   const others = state.participants
     .map((p) => p.id)
     .filter((id) => id && id !== state.me.id);
+  if (others.length === 0) return;
 
   for (let i = 0; i < outbound.length; i += 1) {
     const msg = outbound[i];
-    const serialized = JSON.stringify(msg.payload);
-    if (msg.to === 'ALL') {
-      if (others.length > 0) {
-        free4Talk.sendTcpMessage(others, serialized);
+    if (msg.protocol === 'UDP') {
+      if (msg.to === 'ALL') {
+        free4Talk.sendUdpMessage(others, msg.payload);
+      } else if (msg.to && msg.to !== state.me.id) {
+        free4Talk.sendUdpMessage(msg.to, msg.payload);
       }
+    } else if (msg.to === 'ALL') {
+      free4Talk.sendTcpMessage(others, msg.payload);
     } else if (msg.to && msg.to !== state.me.id) {
-      free4Talk.sendTcpMessage(msg.to, serialized);
+      free4Talk.sendTcpMessage(msg.to, msg.payload);
     }
   }
 }
 
-function renderRoomHud() {
-  const now = Date.now();
-  room.tick(now);
+function renderCountdownAndBanners(now) {
   const state = room.getState();
-  const ranked = room.getRankedPlayers();
-  const meStat = ranked.find((r) => r.id === state.me.id);
+  const course = RACE_COURSES[state.race.courseId] || RACE_COURSES.grass_cup;
 
-  if (meStat) {
-    el.myStatusPill.textContent = `${meStat.mapLabel} · 💎 ${meStat.gemCount}`;
-  }
-
-  if (state.race.active) {
-    const preset = RACE_PRESETS[state.race.presetId] || RACE_PRESETS.target_5;
-    el.raceHud.hidden = false;
-    el.raceBadge.textContent = preset.label;
-    const displaySec =
-      preset.kind === 'timed'
-        ? Math.max(0, Math.ceil((state.race.endsAt - now) / 1000))
-        : Math.max(0, Math.floor((now - state.race.startedAt) / 1000));
-    el.raceClock.textContent = formatDuration(displaySec);
+  if (state.race.active && now < state.race.countdownEndsAt) {
+    const remSec = Math.ceil((state.race.countdownEndsAt - now) / 1000);
+    el.countdownOverlay.hidden = false;
+    el.countdownSub.textContent = course.label.toUpperCase();
+    el.countdownNum.textContent = String(Math.max(1, remSec));
+  } else if (
+    state.race.active &&
+    now >= state.race.countdownEndsAt &&
+    now - state.race.countdownEndsAt < 1100
+  ) {
+    el.countdownOverlay.hidden = false;
+    el.countdownSub.textContent = course.label.toUpperCase();
+    el.countdownNum.textContent = 'GO!';
   } else {
-    el.raceHud.hidden = true;
+    el.countdownOverlay.hidden = true;
   }
 
   if (state.race.active && state.race.winnerId) {
@@ -208,116 +255,154 @@ function renderRoomHud() {
     const winTime = formatDuration(state.race.winnerTimeMs / 1000);
     el.winnerBanner.hidden = false;
     el.winnerBanner.textContent = isMe
-      ? `🏆 You won the Room Race in ${winTime}!`
-      : `🏆 Room Race won in ${winTime}! Check Standings.`;
+      ? `🏆 YOU WON ${course.label} in ${winTime}!`
+      : `🏆 ${course.label} won in ${winTime}!`;
     announce(el.winnerBanner.textContent);
   } else {
     el.winnerBanner.hidden = true;
   }
+}
 
-  // Update cached top strip chips
+function renderStandings(ranked) {
+  const state = room.getState();
+  const course = RACE_COURSES[state.race.courseId] || RACE_COURSES.grass_cup;
   const orderSig = ranked.map((r) => r.id).join('|');
   const orderChanged = orderSig !== lastOrderSig;
   lastOrderSig = orderSig;
 
-  const activeSet = new Set(ranked.map((r) => r.id));
-  stripChipMap.forEach((cached, pid) => {
-    if (!activeSet.has(pid)) {
-      cached.chip.remove();
-      stripChipMap.delete(pid);
+  const activeIds = new Set(ranked.map((r) => r.id));
+  racerCardMap.forEach((cached, pid) => {
+    if (!activeIds.has(pid)) {
+      cached.li.remove();
+      racerCardMap.delete(pid);
     }
   });
 
   for (let i = 0; i < ranked.length; i += 1) {
     const p = ranked[i];
-    let cached = stripChipMap.get(p.id);
+    let cached = racerCardMap.get(p.id);
     if (!cached) {
-      const chip = document.createElement('div');
-      chip.className = 'racer-chip';
+      const li = document.createElement('li');
+      li.className = 'racer-card';
+
+      const top = document.createElement('div');
+      top.className = 'racer-top';
+
+      const identity = document.createElement('div');
+      identity.className = 'racer-identity';
+
+      const dot = document.createElement('span');
+      dot.className = 'racer-dot';
+
       const avWrap = document.createElement('span');
       avWrap.className = 'racer-avatar';
-      avWrap.appendChild(createAvatarNode(p.id, '20px'));
+      avWrap.appendChild(createAvatarNode(p.id, '24px'));
 
       const nmWrap = document.createElement('span');
       nmWrap.className = 'racer-name';
-      nmWrap.appendChild(createNameNode(p.id, '74px', '12px'));
+      nmWrap.appendChild(createNameNode(p.id, '112px', '13px'));
 
-      const statWrap = document.createElement('span');
-      statWrap.className = 'racer-stat';
+      identity.append(dot, avWrap, nmWrap);
 
-      chip.append(avWrap, nmWrap, statWrap);
-      cached = { chip, statWrap };
-      stripChipMap.set(p.id, cached);
-      el.roomRacers.appendChild(chip);
+      const score = document.createElement('span');
+      score.className = 'racer-score';
+      top.append(identity, score);
+
+      const sub = document.createElement('div');
+      sub.className = 'racer-sub';
+      const badges = document.createElement('div');
+      badges.className = 'racer-badges';
+      const stageTxt = document.createElement('span');
+      sub.append(badges, stageTxt);
+
+      const track = document.createElement('div');
+      track.className = 'racer-bar-track';
+      const fill = document.createElement('div');
+      fill.className = 'racer-bar-fill';
+      track.appendChild(fill);
+
+      li.append(top, sub, track);
+      cached = {
+        li,
+        dot,
+        score,
+        badges,
+        stageTxt,
+        fill,
+        lastBadgeSig: '',
+      };
+      racerCardMap.set(p.id, cached);
+      el.standingsList.appendChild(li);
     } else if (orderChanged) {
-      el.roomRacers.appendChild(cached.chip);
+      el.standingsList.appendChild(cached.li);
     }
 
-    cached.chip.classList.toggle(
+    cached.dot.style.backgroundColor = p.colorHex;
+    cached.fill.style.backgroundColor = p.colorHex;
+    cached.li.classList.toggle(
       'is-leader',
-      i === 0 && (p.gemCount > 0 || state.race.active)
+      i === 0 && (state.race.active || p.gemCount > 0)
     );
-    cached.statWrap.textContent = state.race.active
-      ? `+${p.raceGems}💎 ${p.mapLabel}`
-      : `${p.gemCount}💎 ${p.mapLabel}`;
+
+    const target = course.kind === 'cup' ? Math.max(1, course.stages.length) : course.targetGems;
+    const progressCount = course.kind === 'cup' ? p.cupIndex : p.raceGems;
+    const pct = state.race.active
+      ? Math.min(100, Math.round((progressCount / target) * 100))
+      : 0;
+    cached.fill.style.inlineSize = `${pct}%`;
+
+    if (p.cupFinished) {
+      cached.score.textContent = `🏆 ${formatDuration(p.finishTimeMs / 1000)}`;
+    } else if (state.race.active) {
+      cached.score.textContent = `${progressCount}/${target} 💎`;
+    } else {
+      cached.score.textContent = `${p.gemCount} 💎`;
+    }
+
+    cached.stageTxt.textContent = p.mapLabel;
+
+    const badgeList = [];
+    if (p.isHost) badgeList.push(['Host', '']);
+    else if (p.isCoHost) badgeList.push(['Co-Host', '']);
+    if (p.cupFinished) badgeList.push(['Finished!', 'is-win']);
+    else if (!state.race.active && p.isReady) badgeList.push(['✓ Ready', 'is-ready']);
+    badgeList.push([p.shortTag, '']);
+
+    const badgeSig = badgeList.map((b) => b[0]).join('|');
+    if (badgeSig !== cached.lastBadgeSig) {
+      cached.lastBadgeSig = badgeSig;
+      cached.badges.replaceChildren();
+      for (let b = 0; b < badgeList.length; b += 1) {
+        const span = document.createElement('span');
+        span.className = `mini-badge ${badgeList[b][1]}`.trim();
+        span.textContent = badgeList[b][0];
+        cached.badges.appendChild(span);
+      }
+    }
   }
 }
 
-function populateRaceDialog() {
+function renderCoHosts() {
   const state = room.getState();
-  const ranked = room.getRankedPlayers();
-  const manager = room.canManageRoom();
   const ownerSelf = room.isOwner();
-
-  el.standingsList.replaceChildren();
-  for (let i = 0; i < ranked.length; i += 1) {
-    const p = ranked[i];
-    const li = document.createElement('li');
-    li.className = 'standing-row';
-
-    const left = document.createElement('div');
-    left.className = 'standing-left';
-    const rankSpan = document.createElement('span');
-    rankSpan.className = 'standing-rank';
-    rankSpan.textContent = `#${i + 1}`;
-
-    const nameWrap = document.createElement('span');
-    nameWrap.appendChild(createNameNode(p.id, '140px', '13px'));
-    left.append(rankSpan, nameWrap);
-
-    const meta = document.createElement('span');
-    meta.className = 'standing-meta';
-    const roleTag = p.isHost ? 'Host · ' : p.isCoHost ? 'Co-Host · ' : '';
-    meta.textContent = state.race.active
-      ? `${roleTag}+${p.raceGems}💎 · ${p.mapLabel}`
-      : `${roleTag}${p.gemCount}💎 · ${p.mapLabel}`;
-
-    li.append(left, meta);
-    el.standingsList.appendChild(li);
-  }
-
-  el.raceLockNote.hidden = manager;
-  el.racePresetSelect.value = state.race.presetId;
-  el.racePresetSelect.disabled = !manager;
-  el.raceWarpCheck.disabled = !manager;
-  el.startRaceBtn.disabled = !manager;
-  el.startRaceBtn.textContent = state.race.active
-    ? 'Restart Room Race'
-    : 'Start Room Race';
-  el.stopRaceBtn.hidden = !(manager && state.race.active);
-
   const guests = state.participants.filter((p) => p.id !== state.ownerId);
-  el.cohostSection.hidden = !ownerSelf || guests.length === 0;
-  el.cohostList.replaceChildren();
 
-  if (ownerSelf) {
+  el.cohostSection.hidden = !(ownerSelf && guests.length > 0);
+  if (el.cohostSection.hidden) return;
+
+  const sig = guests.map((g) => g.id).join('|');
+  if (sig !== lastCohostSig) {
+    lastCohostSig = sig;
+    cohostRowMap.clear();
+    el.cohostList.replaceChildren();
+
     for (let i = 0; i < guests.length; i += 1) {
       const g = guests[i];
       const row = document.createElement('div');
       row.className = 'cohost-row';
 
       const nameWrap = document.createElement('span');
-      nameWrap.appendChild(createNameNode(g.id, '160px', '13px'));
+      nameWrap.appendChild(createNameNode(g.id, '135px', '12px'));
 
       const label = document.createElement('label');
       label.className = 'cohost-label';
@@ -325,14 +410,101 @@ function populateRaceDialog() {
       cb.type = 'checkbox';
       cb.value = g.id;
       cb.checked = state.coOwners.includes(g.id);
+      cb.addEventListener('change', () => {
+        const checkedIds = Array.from(
+          el.cohostList.querySelectorAll('input[type="checkbox"]:checked')
+        ).map((box) => box.value);
+        room.setCoOwners(room.getState().me.id, checkedIds);
+        flushRoomOutbox();
+        renderAll();
+      });
+
       const txt = document.createElement('span');
       txt.textContent = 'Co-Host';
       label.append(cb, txt);
-
       row.append(nameWrap, label);
+
+      cohostRowMap.set(g.id, cb);
       el.cohostList.appendChild(row);
     }
+  } else {
+    cohostRowMap.forEach((cb, gid) => {
+      cb.checked = state.coOwners.includes(gid);
+    });
   }
+}
+
+function renderAll() {
+  const now = Date.now();
+  const state = room.getState();
+  const ranked = room.getRankedPlayers();
+  const meStat = ranked.find((r) => r.id === state.me.id);
+  const manager = room.canManageRoom();
+  const course = RACE_COURSES[state.race.courseId] || RACE_COURSES.grass_cup;
+
+  if (meStat) {
+    if (state.race.active && course.kind === 'cup') {
+      el.myStatusPill.textContent = `Stage ${Math.min(
+        meStat.cupIndex + 1,
+        course.stages.length
+      )}/${course.stages.length} · ${meStat.mapLabel}`;
+    } else {
+      el.myStatusPill.textContent = `${meStat.mapLabel} · 💎 ${meStat.gemCount}`;
+    }
+  }
+
+  if (state.race.active) {
+    el.raceHud.hidden = false;
+    el.raceBadge.textContent = course.label;
+    const elapsedSec = Math.max(
+      0,
+      Math.floor((now - state.race.startedAt) / 1000)
+    );
+    el.raceClock.textContent =
+      now < state.race.startedAt ? 'Ready' : formatDuration(elapsedSec);
+    el.raceStatePill.textContent = 'Live';
+    el.raceStatePill.classList.add('is-live');
+  } else {
+    el.raceHud.hidden = true;
+    el.raceStatePill.textContent = 'Lobby';
+    el.raceStatePill.classList.remove('is-live');
+  }
+
+  el.playerCountPill.textContent = `${ranked.length} ${
+    ranked.length === 1 ? 'Racer' : 'Racers'
+  }`;
+
+  // Course select & Role-aware primary action buttons
+  if (el.courseSelect.value !== state.race.courseId) {
+    el.courseSelect.value = state.race.courseId;
+  }
+  el.courseSelect.disabled = !manager || state.race.active;
+
+  el.startRaceBtn.hidden = !manager;
+  el.stopRaceBtn.hidden = !(manager && state.race.active);
+  el.readyBtn.hidden = manager || state.race.active;
+
+  if (manager) {
+    el.startRaceBtn.textContent = state.race.active
+      ? 'Restart Room Race'
+      : ranked.length > 1
+      ? 'Start Room Race'
+      : 'Start Solo Cup';
+    el.hostHint.textContent = state.race.active
+      ? 'Grab the Gem and enter the Door to jump straight to the next stage!'
+      : 'Everyone races the same sequential stages with live multiplayer ghosts.';
+  } else {
+    const amReady = Boolean(state.readyMap[state.me.id]);
+    el.readyBtn.setAttribute('aria-pressed', amReady ? 'true' : 'false');
+    el.readyBtn.textContent = amReady ? '✓ Ready!' : 'Ready Up';
+    el.hostHint.textContent = state.race.active
+      ? 'Race active! Grab the Gem & enter the Door to advance.'
+      : 'Tap Ready Up — the Room Host will launch the race for everyone.';
+  }
+
+  renderCountdownAndBanners(now);
+  renderStandings(ranked);
+  renderCoHosts();
 }
 
 function attachLightDismissFallback(dialogEl) {
@@ -354,13 +526,22 @@ function attachLightDismissFallback(dialogEl) {
 el.muteBtn.addEventListener('click', () => {
   userMuted = !userMuted;
   syncWebAudioState();
-  updateMuteUi();
+  updateHeaderToggles();
   focusCanvas();
 });
 
-el.raceBtn.addEventListener('click', () => {
-  populateRaceDialog();
-  el.raceDialog.showModal();
+el.ghostBtn.addEventListener('click', () => {
+  showGhosts = !showGhosts;
+  window.__f4tRota.showGhosts = showGhosts;
+  updateHeaderToggles();
+  focusCanvas();
+});
+
+el.panelToggleBtn.addEventListener('click', () => {
+  const collapsed = el.workspaceGrid.classList.toggle('is-panel-collapsed');
+  el.panelToggleBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  el.panelToggleBtn.textContent = collapsed ? 'Show Race' : 'Hide Race';
+  focusCanvas();
 });
 
 el.helpBtn.addEventListener('click', () => {
@@ -375,51 +556,47 @@ document.querySelectorAll('[data-close-dialog]').forEach((btn) => {
   });
 });
 
-[el.raceDialog, el.helpDialog].forEach((dlg) => {
-  attachLightDismissFallback(dlg);
-  dlg.addEventListener('close', focusCanvas);
+attachLightDismissFallback(el.helpDialog);
+el.helpDialog.addEventListener('close', focusCanvas);
+
+el.courseSelect.addEventListener('change', () => {
+  room.setCourseChoice(room.getState().me.id, el.courseSelect.value);
+  flushRoomOutbox();
+  renderAll();
 });
 
-el.raceForm.addEventListener('submit', (event) => {
-  event.preventDefault();
-  const meId = room.getState().me.id;
-  if (room.isOwner()) {
-    const checkedIds = Array.from(
-      el.cohostList.querySelectorAll('input[type="checkbox"]:checked')
-    ).map((cb) => cb.value);
-    room.setCoOwners(meId, checkedIds);
-  }
-  room.startRace(
-    meId,
-    {
-      presetId: el.racePresetSelect.value,
-      warpOnStart: el.raceWarpCheck.checked,
-    },
-    Date.now()
-  );
+el.startRaceBtn.addEventListener('click', () => {
+  room.startRace(room.getState().me.id, el.courseSelect.value, Date.now());
   flushRoomOutbox();
-  renderRoomHud();
-  el.raceDialog.close();
+  renderAll();
+});
+
+el.readyBtn.addEventListener('click', () => {
+  room.toggleReady(room.getState().me.id);
+  flushRoomOutbox();
+  renderAll();
+  focusCanvas();
 });
 
 el.stopRaceBtn.addEventListener('click', () => {
   room.stopRace(room.getState().me.id);
   flushRoomOutbox();
-  renderRoomHud();
-  el.raceDialog.close();
+  renderAll();
+  focusCanvas();
 });
 
 // Free4Talk Lifecycle Events
 window.addEventListener('free4talk:me', (event) => {
   const { data } = event.detail || {};
   room.setMe(data);
-  renderRoomHud();
+  renderAll();
 });
 
 window.addEventListener('free4talk:participant-list', (event) => {
   const { data } = event.detail || {};
   room.setParticipantList(data);
-  renderRoomHud();
+  flushRoomOutbox();
+  renderAll();
 });
 
 window.addEventListener('free4talk:display-mode', (event) => {
@@ -428,31 +605,31 @@ window.addEventListener('free4talk:display-mode', (event) => {
   room.getState().displayMode = mode;
   systemMuted = mode === 'MINIMIZED';
   syncWebAudioState();
-  updateMuteUi();
+  updateHeaderToggles();
 });
 
 window.addEventListener('free4talk:ready', (event) => {
   const { from } = event.detail || {};
   room.onPeerReady(from);
   flushRoomOutbox();
-  renderRoomHud();
+  renderAll();
 });
 
 window.addEventListener('free4talk:message', (event) => {
   const { from, data } = event.detail || {};
   room.handleRemoteMessage(from, data, Date.now());
   flushRoomOutbox();
-  renderRoomHud();
+  renderAll();
 });
 
-// Send READY immediately once listeners are registered (Integration-Protocol)
+// Register complete before sending READY
 free4Talk.sendReady();
-updateMuteUi();
-renderRoomHud();
+updateHeaderToggles();
+renderAll();
 
 window.setInterval(() => {
-  renderRoomHud();
-}, 500);
+  renderAll();
+}, 250);
 
 // Boot Godot HTML5 Export Runner
 async function launchGodotGame() {
@@ -496,9 +673,21 @@ async function launchGodotGame() {
     const syncCanvasBackingSize = () => {
       const wrap = el.canvas.parentElement;
       if (!wrap) return;
+      const maxW = Math.max(wrap.clientWidth, 320);
+      const maxH = Math.max(wrap.clientHeight, 180);
+      const targetRatio = 16 / 9;
+      let fitW = maxW;
+      let fitH = Math.round(fitW / targetRatio);
+      if (fitH > maxH) {
+        fitH = maxH;
+        fitW = Math.round(fitH * targetRatio);
+      }
+      el.canvas.style.width = `${fitW}px`;
+      el.canvas.style.height = `${fitH}px`;
+
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const w = Math.max(Math.floor(wrap.clientWidth * dpr), 320);
-      const h = Math.max(Math.floor(wrap.clientHeight * dpr), 200);
+      const w = Math.max(Math.floor(fitW * dpr), 320);
+      const h = Math.max(Math.floor(fitH * dpr), 180);
       if (el.canvas.width !== w || el.canvas.height !== h) {
         el.canvas.width = w;
         el.canvas.height = h;

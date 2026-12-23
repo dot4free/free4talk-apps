@@ -64,7 +64,11 @@ export function createFree4TalkClient() {
   };
 
   const sendMessage = (to, data, { protocol = PROTOCOL.TCP } = {}) => {
-    const targets = Array.isArray(to) ? to.filter(Boolean).join('|') : to;
+    const targets = Array.isArray(to)
+      ? to.map((x) => (x != null ? String(x) : '')).filter(Boolean).join('|')
+      : to != null
+      ? String(to)
+      : '';
     if (!targets) return;
     postMessage({
       cmd: COMMAND.MESSAGE,
@@ -91,7 +95,8 @@ export function createFree4TalkClient() {
     const message = event.data;
     if (!message || typeof message !== 'object') return;
 
-    const { from, data } = message;
+    const from = message.from != null ? String(message.from) : '';
+    const { data } = message;
 
     switch (message.cmd) {
       case COMMAND.ME:
