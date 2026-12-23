@@ -98,8 +98,18 @@ function updateHeaderToggles() {
     el.muteBtn.textContent = userMuted ? 'Sound: Off' : 'Sound: On';
   }
 
+  const state = room.getState();
+  const sameStageGhosts = showGhosts
+    ? room
+        .getRemoteGhosts(Date.now())
+        .filter((g) => g.m && g.m === state.localGame.csfn).length
+    : 0;
   el.ghostBtn.setAttribute('aria-pressed', showGhosts ? 'true' : 'false');
-  el.ghostBtn.textContent = showGhosts ? 'Ghosts: On' : 'Ghosts: Off';
+  el.ghostBtn.textContent = showGhosts
+    ? sameStageGhosts > 0
+      ? `Ghosts: On (${sameStageGhosts})`
+      : 'Ghosts: On'
+    : 'Ghosts: Off';
 }
 
 function showStageNotice(text) {
@@ -128,7 +138,7 @@ window.__f4tRota = {
   },
   onLocalPose: (pose) => {
     const now = Date.now();
-    if (now - lastPoseSentAt < 75) return;
+    if (!pose || (!pose.hb && now - lastPoseSentAt < 75)) return;
     lastPoseSentAt = now;
     room.updateLocalPose(pose, now);
     flushRoomOutbox();
@@ -145,8 +155,18 @@ window.__f4tRota = {
 };
 
 function focusCanvas() {
-  if (!el.helpDialog.open) {
-    window.requestAnimationFrame(() => el.canvas.focus());
+  if (el.helpDialog.open) return;
+  const active = document.activeElement;
+  if (
+    active &&
+    active !== el.canvas &&
+    typeof active.blur === 'function' &&
+    active.tagName !== 'BODY'
+  ) {
+    active.blur();
+  }
+  if (typeof el.canvas.focus === 'function') {
+    el.canvas.focus({ preventScroll: true });
   }
 }
 
@@ -505,6 +525,7 @@ function renderAll() {
   renderCountdownAndBanners(now);
   renderStandings(ranked);
   renderCoHosts();
+  updateHeaderToggles();
 }
 
 function attachLightDismissFallback(dialogEl) {
@@ -563,13 +584,76 @@ el.courseSelect.addEventListener('change', () => {
   room.setCourseChoice(room.getState().me.id, el.courseSelect.value);
   flushRoomOutbox();
   renderAll();
+  focusCanvas();
 });
 
 el.startRaceBtn.addEventListener('click', () => {
   room.startRace(room.getState().me.id, el.courseSelect.value, Date.now());
   flushRoomOutbox();
   renderAll();
+  focusCanvas();
 });
+
+el.canvas.addEventListener('pointerdown', () => {
+  focusCanvas();
+});
+
+const GAME_FORWARD_CODES = new Set([
+  'ArrowLeft',
+  'ArrowRight',
+  'ArrowUp',
+  'ArrowDown',
+  'Space',
+  'KeyW',
+  'KeyA',
+  'KeyS',
+  'KeyD',
+  'KeyX',
+  'KeyC',
+  'KeyZ',
+  'KeyR',
+  'Escape',
+]);
+
+function forwardKeyToCanvas(type, event) {
+  if (event.__f4tForwarded || el.helpDialog.open) return;
+  if (!GAME_FORWARD_CODES.has(event.code)) return;
+  const active = document.activeElement;
+  if (active && active.tagName === 'SELECT') return;
+  if (active === el.canvas) return;
+  if (event.code === 'Space' || event.code.startsWith('Arrow')) {
+    event.preventDefault();
+  }
+  focusCanvas();
+  try {
+    const cloned = new window.KeyboardEvent(type, {
+      key: event.key,
+      code: event.code,
+      keyCode: event.keyCode,
+      which: event.which,
+      shiftKey: event.shiftKey,
+      ctrlKey: event.ctrlKey,
+      altKey: event.altKey,
+      metaKey: event.metaKey,
+      repeat: event.repeat,
+      bubbles: true,
+      cancelable: true,
+    });
+    cloned.__f4tForwarded = true;
+    el.canvas.dispatchEvent(cloned);
+  } catch (_) {}
+}
+
+window.addEventListener(
+  'keydown',
+  (event) => forwardKeyToCanvas('keydown', event),
+  true
+);
+window.addEventListener(
+  'keyup',
+  (event) => forwardKeyToCanvas('keyup', event),
+  true
+);
 
 el.readyBtn.addEventListener('click', () => {
   room.toggleReady(room.getState().me.id);

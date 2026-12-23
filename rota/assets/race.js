@@ -154,6 +154,9 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
     godotCommands: [], // JSON command strings consumed by Free4TalkBridge.gd
   };
 
+  let lastTcpPoseAt = 0;
+  let lastPoseMap = '';
+
   const queueTcp = (to, payload) => {
     state.outbox.push({ protocol: 'TCP', to, payload });
   };
@@ -369,9 +372,10 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
   const updateLocalPose = (pose, now = Date.now()) => {
     if (!pose || typeof pose !== 'object' || !pose.m) return;
     if (state.participants.length < 2) return;
-    queueUdp('ALL', {
+    const mapStr = String(pose.m);
+    const payload = {
       cmd: 'POS',
-      m: String(pose.m),
+      m: mapStr,
       x: Math.round(Number(pose.x) || 0),
       y: Math.round(Number(pose.y) || 0),
       d: Number(pose.d) || 0,
@@ -379,7 +383,18 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
       w: Number(pose.w) || 0,
       j: Number(pose.j) || 0,
       t: now,
-    });
+    };
+    const needTcp =
+      mapStr !== lastPoseMap ||
+      Boolean(pose.hb) ||
+      now - lastTcpPoseAt >= 1800;
+    if (needTcp) {
+      lastPoseMap = mapStr;
+      lastTcpPoseAt = now;
+      queueTcp('ALL', payload);
+    } else {
+      queueUdp('ALL', payload);
+    }
   };
 
   const setCourseChoice = (actorId, courseId) => {
@@ -423,7 +438,7 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
       : state.race.courseId || 'grass_cup';
     const course = RACE_COURSES[courseId];
     const raceId = `race-${now}`;
-    const countdownMs = 3000;
+    const countdownMs = 2000;
 
     state.race = {
       active: true,
@@ -675,7 +690,7 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
     const out = [];
     Object.keys(state.remotePoses).forEach((pid) => {
       const p = state.remotePoses[pid];
-      if (now - p.seenAt > 6000) {
+      if (now - p.seenAt > 20000) {
         delete state.remotePoses[pid];
       } else {
         out.push(p);
