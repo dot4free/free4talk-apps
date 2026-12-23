@@ -36,10 +36,10 @@
             type="button"
             id="mute-btn"
             class="bar-btn"
-            aria-pressed="true"
+            aria-pressed="false"
             aria-label="Toggle game sound"
           >
-            Sound: Off
+            Sound: On
           </button>
           <button
             type="button"
@@ -92,7 +92,7 @@
                 <div id="progress-fill" class="progress-fill"></div>
               </div>
               <p class="loader-tip">
-                Audio starts muted for voice rooms — click Sound anytime.
+                Sound starts on (auto-mutes if minimized).
               </p>
             </div>
           </div>
@@ -243,6 +243,10 @@
             appear automatically on touchscreens.
           </li>
         </ul>
+        <p class="help-intro">
+          <strong>Credits:</strong> Original game ROTA by Harmony Monroe (MIT)
+          &bull; Porting to Free4Talk by Mr Dot (the one and the only).
+        </p>
       </div>
       <div class="dialog-actions">
         <button

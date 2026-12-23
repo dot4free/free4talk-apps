@@ -67,7 +67,7 @@ if (window.webkitAudioContext) {
   window.webkitAudioContext = wrapAudioConstructor(window.webkitAudioContext);
 }
 
-let userMuted = true;
+let userMuted = false;
 let systemMuted = false;
 let showGhosts = true;
 let noticeTimer = null;
@@ -596,6 +596,21 @@ el.startRaceBtn.addEventListener('click', () => {
 
 el.canvas.addEventListener('pointerdown', () => {
   focusCanvas();
+  syncWebAudioState();
+});
+
+const unlockAudioOnGesture = () => {
+  if (!isEffectivelyMuted()) {
+    syncWebAudioState();
+  }
+};
+window.addEventListener('pointerdown', unlockAudioOnGesture, {
+  capture: true,
+  passive: true,
+});
+window.addEventListener('keydown', unlockAudioOnGesture, {
+  capture: true,
+  passive: true,
 });
 
 const GAME_FORWARD_CODES = new Set([
