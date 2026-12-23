@@ -9,14 +9,40 @@ import {
 const free4Talk = createFree4TalkClient();
 const room = createRotaRoomController({ isEmbedded: free4Talk.isEmbedded });
 
+const CACHE_KEY = 'rota_f4t_cache_v1';
+
+function readAppCache() {
+  try {
+    const raw = window.localStorage.getItem(CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function writeAppCache(next) {
+  try {
+    window.localStorage.setItem(CACHE_KEY, JSON.stringify(next));
+  } catch (_) {}
+}
+
+const appCache = readAppCache();
+
 const el = {
   myStatusPill: document.getElementById('my-status-pill'),
   raceHud: document.getElementById('race-hud'),
   raceBadge: document.getElementById('race-badge'),
   raceClock: document.getElementById('race-clock'),
   muteBtn: document.getElementById('mute-btn'),
+  muteVal: document.getElementById('mute-val'),
   ghostBtn: document.getElementById('ghost-btn'),
+  ghostVal: document.getElementById('ghost-val'),
+  touchBtn: document.getElementById('touch-btn'),
+  touchVal: document.getElementById('touch-val'),
   panelToggleBtn: document.getElementById('panel-toggle-btn'),
+  panelCloseBtn: document.getElementById('panel-close-btn'),
   helpBtn: document.getElementById('help-btn'),
   workspaceGrid: document.getElementById('workspace-grid'),
   canvas: document.getElementById('canvas'),
@@ -67,10 +93,22 @@ if (window.webkitAudioContext) {
   window.webkitAudioContext = wrapAudioConstructor(window.webkitAudioContext);
 }
 
-let userMuted = false;
+let userMuted = typeof appCache.userMuted === 'boolean' ? appCache.userMuted : false;
 let systemMuted = false;
-let showGhosts = true;
+let showGhosts = typeof appCache.showGhosts === 'boolean' ? appCache.showGhosts : true;
+let touchEnabled = typeof appCache.touchEnabled === 'boolean' ? appCache.touchEnabled : true;
 let noticeTimer = null;
+
+function persistPreferences() {
+  appCache.userMuted = userMuted;
+  appCache.showGhosts = showGhosts;
+  appCache.touchEnabled = touchEnabled;
+  writeAppCache(appCache);
+}
+
+function isCompactViewport() {
+  return window.matchMedia('(max-width: 820px), (max-height: 540px)').matches;
+}
 
 function isEffectivelyMuted() {
   return userMuted || systemMuted;
@@ -92,10 +130,11 @@ function syncWebAudioState() {
 function updateHeaderToggles() {
   const muted = isEffectivelyMuted();
   el.muteBtn.setAttribute('aria-pressed', muted ? 'true' : 'false');
+  el.muteBtn.classList.toggle('is-on', !muted);
   if (systemMuted) {
-    el.muteBtn.textContent = 'Minimized';
+    el.muteVal.textContent = 'Min';
   } else {
-    el.muteBtn.textContent = userMuted ? 'Sound: Off' : 'Sound: On';
+    el.muteVal.textContent = userMuted ? 'Off' : 'On';
   }
 
   const state = room.getState();
@@ -105,11 +144,29 @@ function updateHeaderToggles() {
         .filter((g) => g.m && g.m === state.localGame.csfn).length
     : 0;
   el.ghostBtn.setAttribute('aria-pressed', showGhosts ? 'true' : 'false');
-  el.ghostBtn.textContent = showGhosts
+  el.ghostBtn.classList.toggle('is-on', showGhosts);
+  el.ghostVal.textContent = showGhosts
     ? sameStageGhosts > 0
-      ? `Ghosts: On (${sameStageGhosts})`
-      : 'Ghosts: On'
-    : 'Ghosts: Off';
+      ? `On (${sameStageGhosts})`
+      : 'On'
+    : 'Off';
+
+  el.touchBtn.setAttribute('aria-pressed', touchEnabled ? 'true' : 'false');
+  el.touchBtn.classList.toggle('is-on', touchEnabled);
+  el.touchVal.textContent = touchEnabled ? 'On' : 'Off';
+
+  const collapsed = el.workspaceGrid.classList.contains('is-panel-collapsed');
+  el.panelToggleBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  const count = state.participants.length;
+  if (isCompactViewport()) {
+    el.panelToggleBtn.textContent = collapsed
+      ? `🏁 Race${count > 1 ? ` (${count})` : ''}`
+      : '✕ Game';
+  } else {
+    el.panelToggleBtn.textContent = collapsed
+      ? `Show Race${count > 1 ? ` (${count})` : ''}`
+      : 'Hide Race';
+  }
 }
 
 function showStageNotice(text) {
@@ -128,7 +185,25 @@ let lastPoseSentAt = 0;
 
 window.__f4tRota = {
   isMuted: () => isEffectivelyMuted(),
-  showGhosts: true,
+  showGhosts,
+  isTouchEnabled: () => touchEnabled,
+  onTouchChanged: (val) => {
+    touchEnabled = Boolean(val);
+    persistPreferences();
+    updateHeaderToggles();
+  },
+  saveGodotOptions: (obj) => {
+    appCache.godotOptions = obj;
+    writeAppCache(appCache);
+  },
+  loadGodotOptionsJson: () =>
+    appCache.godotOptions ? JSON.stringify(appCache.godotOptions) : '',
+  saveGodotProgress: (obj) => {
+    appCache.godotProgress = obj;
+    writeAppCache(appCache);
+  },
+  loadGodotProgressJson: () =>
+    appCache.godotProgress ? JSON.stringify(appCache.godotProgress) : '',
   consumeCommand: () =>
     godotCommandQueue.length > 0 ? String(godotCommandQueue.shift()) : '',
   onGameState: (payload) => {
@@ -153,6 +228,10 @@ window.__f4tRota = {
     showStageNotice(String(text || ''));
   },
 };
+
+if (typeof appCache.courseId === 'string' && RACE_COURSES[appCache.courseId]) {
+  room.getState().race.courseId = appCache.courseId;
+}
 
 function focusCanvas() {
   if (el.helpDialog.open) return;
@@ -332,8 +411,27 @@ function renderStandings(ranked) {
       sub.className = 'racer-sub';
       const badges = document.createElement('div');
       badges.className = 'racer-badges';
+      const locWrap = document.createElement('div');
+      locWrap.className = 'racer-loc-wrap';
       const stageTxt = document.createElement('span');
-      sub.append(badges, stageTxt);
+      const joinBtn = document.createElement('button');
+      joinBtn.type = 'button';
+      joinBtn.className = 'racer-join-btn';
+      joinBtn.textContent = 'Join';
+      joinBtn.hidden = true;
+      joinBtn.addEventListener('click', () => {
+        const target = joinBtn.dataset.csfn;
+        if (target && room.joinPlayerStage(target)) {
+          flushRoomOutbox();
+          if (isCompactViewport()) {
+            setPanelCollapsed(true);
+          }
+          renderAll();
+          focusCanvas();
+        }
+      });
+      locWrap.append(stageTxt, joinBtn);
+      sub.append(badges, locWrap);
 
       const track = document.createElement('div');
       track.className = 'racer-bar-track';
@@ -348,6 +446,7 @@ function renderStandings(ranked) {
         score,
         badges,
         stageTxt,
+        joinBtn,
         fill,
         lastBadgeSig: '',
       };
@@ -380,6 +479,16 @@ function renderStandings(ranked) {
     }
 
     cached.stageTxt.textContent = p.mapLabel;
+    const canJoinPeer =
+      !state.race.active &&
+      p.id !== state.me.id &&
+      typeof p.csfn === 'string' &&
+      p.csfn.startsWith('res://src/map/') &&
+      p.csfn !== state.localGame.csfn;
+    cached.joinBtn.hidden = !canJoinPeer;
+    if (canJoinPeer) {
+      cached.joinBtn.dataset.csfn = p.csfn;
+    }
 
     const badgeList = [];
     if (p.isHost) badgeList.push(['Host', '']);
@@ -543,9 +652,38 @@ function attachLightDismissFallback(dialogEl) {
   });
 }
 
+function setPanelCollapsed(collapsed, persistDesktop = false) {
+  el.workspaceGrid.classList.toggle('is-panel-collapsed', collapsed);
+  if (persistDesktop && !isCompactViewport()) {
+    appCache.panelOpenDesktop = !collapsed;
+    writeAppCache(appCache);
+  }
+  updateHeaderToggles();
+}
+
+let lastWasCompact = isCompactViewport();
+if (lastWasCompact) {
+  setPanelCollapsed(true, false);
+} else if (appCache.panelOpenDesktop === false) {
+  setPanelCollapsed(true, false);
+} else {
+  setPanelCollapsed(false, false);
+}
+
+window.addEventListener('resize', () => {
+  const compact = isCompactViewport();
+  if (compact !== lastWasCompact) {
+    lastWasCompact = compact;
+    setPanelCollapsed(compact ? true : appCache.panelOpenDesktop === false, false);
+  } else {
+    updateHeaderToggles();
+  }
+});
+
 // UI Bindings
 el.muteBtn.addEventListener('click', () => {
   userMuted = !userMuted;
+  persistPreferences();
   syncWebAudioState();
   updateHeaderToggles();
   focusCanvas();
@@ -554,16 +692,33 @@ el.muteBtn.addEventListener('click', () => {
 el.ghostBtn.addEventListener('click', () => {
   showGhosts = !showGhosts;
   window.__f4tRota.showGhosts = showGhosts;
+  persistPreferences();
+  updateHeaderToggles();
+  focusCanvas();
+});
+
+el.touchBtn.addEventListener('click', () => {
+  touchEnabled = !touchEnabled;
+  persistPreferences();
+  godotCommandQueue.push(
+    JSON.stringify({ cmd: 'SET_TOUCH', enabled: touchEnabled })
+  );
   updateHeaderToggles();
   focusCanvas();
 });
 
 el.panelToggleBtn.addEventListener('click', () => {
-  const collapsed = el.workspaceGrid.classList.toggle('is-panel-collapsed');
-  el.panelToggleBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
-  el.panelToggleBtn.textContent = collapsed ? 'Show Race' : 'Hide Race';
+  const collapsed = !el.workspaceGrid.classList.contains('is-panel-collapsed');
+  setPanelCollapsed(collapsed, true);
   focusCanvas();
 });
+
+if (el.panelCloseBtn) {
+  el.panelCloseBtn.addEventListener('click', () => {
+    setPanelCollapsed(true, true);
+    focusCanvas();
+  });
+}
 
 el.helpBtn.addEventListener('click', () => {
   el.helpDialog.showModal();
@@ -581,6 +736,8 @@ attachLightDismissFallback(el.helpDialog);
 el.helpDialog.addEventListener('close', focusCanvas);
 
 el.courseSelect.addEventListener('change', () => {
+  appCache.courseId = el.courseSelect.value;
+  writeAppCache(appCache);
   room.setCourseChoice(room.getState().me.id, el.courseSelect.value);
   flushRoomOutbox();
   renderAll();
@@ -588,8 +745,13 @@ el.courseSelect.addEventListener('change', () => {
 });
 
 el.startRaceBtn.addEventListener('click', () => {
+  appCache.courseId = el.courseSelect.value;
+  writeAppCache(appCache);
   room.startRace(room.getState().me.id, el.courseSelect.value, Date.now());
   flushRoomOutbox();
+  if (isCompactViewport()) {
+    setPanelCollapsed(true, false);
+  }
   renderAll();
   focusCanvas();
 });
@@ -673,6 +835,9 @@ window.addEventListener(
 el.readyBtn.addEventListener('click', () => {
   room.toggleReady(room.getState().me.id);
   flushRoomOutbox();
+  if (isCompactViewport()) {
+    setPanelCollapsed(true, false);
+  }
   renderAll();
   focusCanvas();
 });
@@ -717,6 +882,14 @@ window.addEventListener('free4talk:ready', (event) => {
 window.addEventListener('free4talk:message', (event) => {
   const { from, data } = event.detail || {};
   room.handleRemoteMessage(from, data, Date.now());
+  if (
+    isCompactViewport() &&
+    data &&
+    (data.cmd === 'RACE_STARTED' ||
+      (data.cmd === 'ROOM_SYNC' && data.race && data.race.active))
+  ) {
+    setPanelCollapsed(true, false);
+  }
   flushRoomOutbox();
   renderAll();
 });

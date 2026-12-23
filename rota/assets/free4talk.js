@@ -199,6 +199,9 @@ export function createFree4TalkClient() {
     const iframe = document.createElement('iframe');
     iframe.src = `${activeParentOrigin}/external-app-client.html?${params.toString()}`;
     iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+    iframe.setAttribute('scrolling', 'no');
+    if (width) iframe.style.width = width;
+    if (height) iframe.style.height = height;
     iframe.title =
       type === 'avatar' ? 'Participant avatar' : 'Participant name';
     iframe.className = `f4t-client-frame f4t-client-${type}`;

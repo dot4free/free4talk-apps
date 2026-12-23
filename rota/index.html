@@ -35,20 +35,35 @@
           <button
             type="button"
             id="mute-btn"
-            class="bar-btn"
+            class="bar-btn is-on"
             aria-pressed="false"
             aria-label="Toggle game sound"
           >
-            Sound: On
+            <span class="btn-prefix">Sound:</span>
+            <span class="btn-ico" aria-hidden="true">🔊</span>
+            <span id="mute-val">On</span>
           </button>
           <button
             type="button"
             id="ghost-btn"
-            class="bar-btn"
+            class="bar-btn is-on"
             aria-pressed="true"
-            aria-label="Toggle live player ghosts"
+            aria-label="Toggle live room players"
           >
-            Ghosts: On
+            <span class="btn-prefix">Players:</span>
+            <span class="btn-ico" aria-hidden="true">👥</span>
+            <span id="ghost-val">On</span>
+          </button>
+          <button
+            type="button"
+            id="touch-btn"
+            class="bar-btn is-on"
+            aria-pressed="true"
+            aria-label="Toggle onscreen touch buttons"
+          >
+            <span class="btn-prefix">Touch:</span>
+            <span class="btn-ico" aria-hidden="true">🕹</span>
+            <span id="touch-val">On</span>
           </button>
           <button
             type="button"
@@ -129,7 +144,17 @@
               <h2 class="panel-heading">Live Room Race</h2>
               <span id="race-state-pill" class="race-state-pill">Lobby</span>
             </div>
-            <span id="player-count-pill" class="player-count-pill">1 Racer</span>
+            <div class="panel-head-right">
+              <span id="player-count-pill" class="player-count-pill">1 Racer</span>
+              <button
+                type="button"
+                id="panel-close-btn"
+                class="panel-close-btn"
+                aria-label="Back to game"
+              >
+                ✕ Game
+              </button>
+            </div>
           </div>
 
           <div class="race-setup-card">

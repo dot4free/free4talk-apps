@@ -191,13 +191,24 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
     return false;
   };
 
+  const getRosterOrdered = () => {
+    return state.participants.slice().sort((a, b) => {
+      const aOwner = a.id === state.ownerId || a.role === ROLE.OWNER;
+      const bOwner = b.id === state.ownerId || b.role === ROLE.OWNER;
+      if (aOwner !== bOwner) return aOwner ? -1 : 1;
+      return a.id.localeCompare(b.id);
+    });
+  };
+
   const getColorSlot = (id) => {
-    const idx = state.participants.findIndex((p) => p.id === String(id));
+    const ordered = getRosterOrdered();
+    const idx = ordered.findIndex((p) => p.id === String(id));
     return idx >= 0 ? idx % RACER_COLORS.length : 0;
   };
 
   const getPlayerShortTag = (id) => {
-    const idx = state.participants.findIndex((p) => p.id === String(id));
+    const ordered = getRosterOrdered();
+    const idx = ordered.findIndex((p) => p.id === String(id));
     return idx >= 0 ? `P${idx + 1}` : 'P';
   };
 
@@ -206,6 +217,7 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
     if (!sid) return null;
     if (!state.playerStats[sid]) {
       state.playerStats[sid] = {
+        csfn: '',
         mapName: '',
         mapLabel: 'Lobby',
         gemCount: 0,
@@ -246,14 +258,26 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
   const setParticipantList = (list = []) => {
     const normalized = Array.isArray(list)
       ? list
-          .filter((p) => p && p.id != null)
-          .map((p) => ({
-            id: String(p.id),
-            role: p.role === ROLE.OWNER ? ROLE.OWNER : ROLE.GUEST,
-          }))
+          .filter((p) => p != null && (typeof p === 'string' || p.id != null))
+          .map((p) =>
+            typeof p === 'string'
+              ? { id: String(p), role: ROLE.GUEST }
+              : {
+                  id: String(p.id),
+                  role: p.role === ROLE.OWNER ? ROLE.OWNER : ROLE.GUEST,
+                }
+          )
       : [];
 
     const prevIds = new Set(state.participants.map((p) => p.id));
+
+    if (
+      state.me.id &&
+      state.me.id !== 'local-player' &&
+      !normalized.some((p) => p.id === state.me.id)
+    ) {
+      normalized.push({ id: state.me.id, role: state.me.role });
+    }
 
     if (normalized.length === 0) {
       if (state.me.id && state.me.id !== 'local-player') {
@@ -262,33 +286,62 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
       return;
     }
 
-    state.participants = normalized;
-    const ownerEntry = normalized.find((p) => p.role === ROLE.OWNER);
+    // Deduplicate by id while preserving OWNER role if seen anywhere
+    const dedupMap = new Map();
+    normalized.forEach((p) => {
+      const existing = dedupMap.get(p.id);
+      if (!existing || p.role === ROLE.OWNER) {
+        dedupMap.set(p.id, p);
+      }
+    });
+    const merged = Array.from(dedupMap.values());
+
+    state.participants = merged;
+    const ownerEntry = merged.find((p) => p.role === ROLE.OWNER);
     if (ownerEntry) {
       state.ownerId = ownerEntry.id;
+    } else if (state.me.role === ROLE.OWNER && state.me.id !== 'local-player') {
+      state.ownerId = state.me.id;
     }
 
     let hasNewJoiner = false;
-    normalized.forEach((p) => {
+    merged.forEach((p) => {
       ensureStat(p.id);
       if (!prevIds.has(p.id) && p.id !== state.me.id) {
         hasNewJoiner = true;
       }
     });
 
-    // Proactively sync room state when peers appear in PARTICIPANT_LIST
-    if (hasNewJoiner && canManageRoom(state.me.id)) {
+    // Proactively sync state & pose whenever a new participant connects
+    if (hasNewJoiner) {
+      lastTcpPoseAt = 0;
+      const myStat = ensureStat(state.me.id);
       queueTcp('ALL', {
-        cmd: 'ROOM_SYNC',
-        ownerId: state.ownerId,
-        coOwners: state.coOwners.slice(),
-        readyMap: { ...state.readyMap },
-        race: { ...state.race },
+        cmd: 'PLAYER_STATE',
+        raceId: state.race.raceId,
+        csfn: myStat.csfn || state.localGame.csfn || '',
+        mapName: myStat.mapName,
+        mapLabel: myStat.mapLabel,
+        gemCount: myStat.gemCount,
+        raceGems: myStat.raceGems,
+        cupIndex: myStat.cupIndex,
+        cupTotal: myStat.cupTotal,
+        cupFinished: myStat.cupFinished,
+        finishTimeMs: myStat.finishTimeMs,
       });
+      if (canManageRoom(state.me.id)) {
+        queueTcp('ALL', {
+          cmd: 'ROOM_SYNC',
+          ownerId: state.ownerId,
+          coOwners: state.coOwners.slice(),
+          readyMap: { ...state.readyMap },
+          race: { ...state.race },
+        });
+      }
     }
 
     // Prune vanished peers' ghosts
-    const activeSet = new Set(normalized.map((p) => p.id));
+    const activeSet = new Set(merged.map((p) => p.id));
     Object.keys(state.remotePoses).forEach((pid) => {
       if (!activeSet.has(pid)) {
         delete state.remotePoses[pid];
@@ -315,9 +368,10 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
 
     const nextLabel = formatMapLabel(next.mapName, next.csfn);
     const stat = ensureStat(state.me.id);
-    const prevSig = `${stat.mapLabel}|${stat.gemCount}|${stat.raceGems}|${stat.cupIndex}|${stat.cupFinished}`;
+    const prevSig = `${stat.csfn}|${stat.mapLabel}|${stat.gemCount}|${stat.raceGems}|${stat.cupIndex}|${stat.cupFinished}`;
 
     state.localGame = next;
+    stat.csfn = next.csfn;
     stat.mapName = next.mapName;
     stat.mapLabel = nextLabel;
     stat.gemCount = next.gemCount;
@@ -350,11 +404,12 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
       }
     }
 
-    const nextSig = `${stat.mapLabel}|${stat.gemCount}|${stat.raceGems}|${stat.cupIndex}|${stat.cupFinished}`;
+    const nextSig = `${stat.csfn}|${stat.mapLabel}|${stat.gemCount}|${stat.raceGems}|${stat.cupIndex}|${stat.cupFinished}`;
     if (nextSig !== prevSig) {
       queueTcp('ALL', {
         cmd: 'PLAYER_STATE',
         raceId: state.race.raceId,
+        csfn: stat.csfn,
         mapName: stat.mapName,
         mapLabel: stat.mapLabel,
         gemCount: stat.gemCount,
@@ -382,6 +437,7 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
       fx: Number(pose.fx) || 1,
       w: Number(pose.w) || 0,
       j: Number(pose.j) || 0,
+      st: Array.isArray(pose.st) ? pose.st.slice(0, 7).map(Number) : [],
       t: now,
     };
     const needTcp =
@@ -490,6 +546,16 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
     return true;
   };
 
+  const joinPlayerStage = (targetCsfn) => {
+    if (!targetCsfn || typeof targetCsfn !== 'string' || state.race.active) {
+      return false;
+    }
+    state.godotCommands.push(
+      JSON.stringify({ cmd: 'WARP_TO', csfn: targetCsfn })
+    );
+    return true;
+  };
+
   const onPeerReady = (rawPeerId) => {
     const peerId = rawPeerId != null ? String(rawPeerId) : '';
     if (!peerId || peerId === state.me.id) return;
@@ -498,6 +564,7 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
     queueTcp(peerId, {
       cmd: 'PLAYER_STATE',
       raceId: state.race.raceId,
+      csfn: myStat.csfn || state.localGame.csfn || '',
       mapName: myStat.mapName,
       mapLabel: myStat.mapLabel,
       gemCount: myStat.gemCount,
@@ -544,6 +611,7 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
           fx: Number(msg.fx) || 1,
           w: Number(msg.w) || 0,
           j: Number(msg.j) || 0,
+          st: Array.isArray(msg.st) ? msg.st.slice(0, 7).map(Number) : [],
           c: getColorSlot(fromId),
           lbl: getPlayerShortTag(fromId),
           seenAt: now,
@@ -593,6 +661,9 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
       }
       case 'PLAYER_STATE': {
         const stat = ensureStat(fromId);
+        if (typeof msg.csfn === 'string' && msg.csfn) {
+          stat.csfn = msg.csfn;
+        }
         stat.mapName = String(msg.mapName || '');
         stat.mapLabel = String(msg.mapLabel || 'Exploring');
         stat.gemCount = Math.max(0, Number(msg.gemCount) || 0);
@@ -720,6 +791,7 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
     handleRemoteMessage,
     getRankedPlayers,
     getRemoteGhosts,
+    joinPlayerStage,
     drainOutbox,
     drainGodotCommands,
   };
