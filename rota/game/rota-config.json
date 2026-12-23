@@ -6,7 +6,7 @@
     "executable":  "./game/rota",
     "experimentalVK":  false,
     "fileSizes":  {
-                      "./game/rota.pck":  34044816,
+                      "./game/rota.pck":  34044896,
                       "./game/rota.wasm":  19796835
                   },
     "focusCanvas":  true,
