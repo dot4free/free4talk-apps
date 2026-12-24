@@ -131,6 +131,8 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
       cupGems: 0,
       cupFinished: false,
       raceId: '',
+      loading: true,
+      loadPct: 0,
     },
 
     // All connected participants telemetry { [id]: { ... } }
@@ -227,6 +229,8 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
         cupFinished: false,
         finishTimeMs: 0,
         saveTime: 0,
+        loading: false,
+        loadPct: 100,
       };
     }
     return state.playerStats[sid];
@@ -328,6 +332,8 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
         cupTotal: myStat.cupTotal,
         cupFinished: myStat.cupFinished,
         finishTimeMs: myStat.finishTimeMs,
+        loading: Boolean(myStat.loading),
+        loadPct: Number(myStat.loadPct) || 0,
       });
       if (canManageRoom(state.me.id)) {
         queueTcp('ALL', {
@@ -368,14 +374,16 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
 
     const nextLabel = formatMapLabel(next.mapName, next.csfn);
     const stat = ensureStat(state.me.id);
-    const prevSig = `${stat.csfn}|${stat.mapLabel}|${stat.gemCount}|${stat.raceGems}|${stat.cupIndex}|${stat.cupFinished}`;
+    const prevSig = `${stat.csfn}|${stat.mapLabel}|${stat.gemCount}|${stat.raceGems}|${stat.cupIndex}|${stat.cupFinished}|${stat.loading}`;
 
-    state.localGame = next;
+    state.localGame = { ...next, loading: false, loadPct: 100 };
     stat.csfn = next.csfn;
     stat.mapName = next.mapName;
     stat.mapLabel = nextLabel;
     stat.gemCount = next.gemCount;
     stat.saveTime = next.saveTime;
+    stat.loading = false;
+    stat.loadPct = 100;
 
     const matchRace = !next.raceId || !state.race.raceId || next.raceId === state.race.raceId;
     if (state.race.active && matchRace) {
@@ -404,7 +412,7 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
       }
     }
 
-    const nextSig = `${stat.csfn}|${stat.mapLabel}|${stat.gemCount}|${stat.raceGems}|${stat.cupIndex}|${stat.cupFinished}`;
+    const nextSig = `${stat.csfn}|${stat.mapLabel}|${stat.gemCount}|${stat.raceGems}|${stat.cupIndex}|${stat.cupFinished}|${stat.loading}`;
     if (nextSig !== prevSig) {
       queueTcp('ALL', {
         cmd: 'PLAYER_STATE',
@@ -418,10 +426,68 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
         cupTotal: stat.cupTotal,
         cupFinished: stat.cupFinished,
         finishTimeMs: stat.finishTimeMs,
+        loading: false,
+        loadPct: 100,
       });
       return true;
     }
     return false;
+  };
+
+  let lastBroadcastLoadBucket = -1;
+
+  const setLocalLoading = (isLoading, rawPct = 0) => {
+    const loading = Boolean(isLoading);
+    const loadPct = loading
+      ? Math.max(0, Math.min(99, Math.round(Number(rawPct) || 0)))
+      : 100;
+    state.localGame.loading = loading;
+    state.localGame.loadPct = loadPct;
+    const stat = ensureStat(state.me.id);
+    stat.loading = loading;
+    stat.loadPct = loadPct;
+    if (loading) {
+      stat.mapLabel = `Loading ${loadPct}%`;
+    }
+    const bucket = loading ? Math.floor(loadPct / 25) : 4;
+    if (bucket !== lastBroadcastLoadBucket) {
+      lastBroadcastLoadBucket = bucket;
+      queueTcp('ALL', {
+        cmd: 'PLAYER_STATE',
+        raceId: state.race.raceId,
+        csfn: stat.csfn || '',
+        mapName: stat.mapName || '',
+        mapLabel: stat.mapLabel,
+        gemCount: stat.gemCount,
+        raceGems: stat.raceGems,
+        cupIndex: stat.cupIndex,
+        cupTotal: stat.cupTotal,
+        cupFinished: stat.cupFinished,
+        finishTimeMs: stat.finishTimeMs,
+        loading,
+        loadPct,
+      });
+    }
+  };
+
+  const getInitialHostTargetCsfn = () => {
+    if (state.race.active) return '';
+    const candidateIds = [state.ownerId, ...state.coOwners];
+    for (let i = 0; i < candidateIds.length; i += 1) {
+      const pid = candidateIds[i];
+      if (!pid || pid === state.me.id) continue;
+      const peerStat = state.playerStats[pid];
+      if (
+        peerStat &&
+        typeof peerStat.csfn === 'string' &&
+        peerStat.csfn.startsWith('res://src/map/') &&
+        !peerStat.csfn.includes('Splash') &&
+        !peerStat.csfn.includes('MenuTitle')
+      ) {
+        return peerStat.csfn;
+      }
+    }
+    return '';
   };
 
   const updateLocalPose = (pose, now = Date.now()) => {
@@ -573,6 +639,8 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
       cupTotal: myStat.cupTotal,
       cupFinished: myStat.cupFinished,
       finishTimeMs: myStat.finishTimeMs,
+      loading: Boolean(myStat.loading),
+      loadPct: Number(myStat.loadPct) || 0,
     });
     if (canManageRoom(state.me.id)) {
       queueTcp(peerId, {
@@ -667,6 +735,8 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
         stat.mapName = String(msg.mapName || '');
         stat.mapLabel = String(msg.mapLabel || 'Exploring');
         stat.gemCount = Math.max(0, Number(msg.gemCount) || 0);
+        stat.loading = Boolean(msg.loading);
+        stat.loadPct = typeof msg.loadPct === 'number' ? msg.loadPct : 100;
         if (!msg.raceId || msg.raceId === state.race.raceId) {
           stat.raceGems = Math.max(0, Number(msg.raceGems) || 0);
           stat.cupIndex = Math.max(0, Number(msg.cupIndex) || 0);
@@ -781,6 +851,8 @@ export function createRotaRoomController({ isEmbedded = false } = {}) {
     setMe,
     setParticipantList,
     updateLocalGameState,
+    setLocalLoading,
+    getInitialHostTargetCsfn,
     updateLocalPose,
     setCourseChoice,
     toggleReady,

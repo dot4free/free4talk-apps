@@ -54,6 +54,10 @@ const el = {
   countdownNum: document.getElementById('countdown-num'),
   winnerBanner: document.getElementById('winner-banner'),
   stageNotice: document.getElementById('stage-notice'),
+  onboardingTip: document.getElementById('onboarding-tip'),
+  onboardingTipText: document.getElementById('onboarding-tip-text'),
+  onboardingCloseBtn: document.getElementById('onboarding-close-btn'),
+  toolbar: document.querySelector('.bar-actions[role="toolbar"]'),
   racePanel: document.getElementById('race-panel'),
   raceStatePill: document.getElementById('race-state-pill'),
   playerCountPill: document.getElementById('player-count-pill'),
@@ -210,6 +214,7 @@ let lastPolledHadPeers = false;
 
 window.__f4tRota = {
   isLowPowerDevice: () => lowPowerMode,
+  getInitialTargetCsfn: () => room.getInitialHostTargetCsfn(),
   isMuted: () => isEffectivelyMuted(),
   showGhosts,
   isTouchEnabled: () => touchEnabled,
@@ -525,9 +530,10 @@ function renderStandings(ranked) {
       cached.score.textContent = `${p.gemCount} 💎`;
     }
 
-    cached.stageTxt.textContent = p.mapLabel;
+    cached.stageTxt.textContent = p.loading ? `Downloading (${p.loadPct || 0}%)` : p.mapLabel;
     const canJoinPeer =
       !state.race.active &&
+      !p.loading &&
       p.id !== state.me.id &&
       typeof p.csfn === 'string' &&
       p.csfn.startsWith('res://src/map/') &&
@@ -540,7 +546,8 @@ function renderStandings(ranked) {
     const badgeList = [];
     if (p.isHost) badgeList.push(['Host', '']);
     else if (p.isCoHost) badgeList.push(['Co-Host', '']);
-    if (p.cupFinished) badgeList.push(['Finished!', 'is-win']);
+    if (p.loading) badgeList.push([`Loading ${p.loadPct || 0}%`, 'is-loading']);
+    else if (p.cupFinished) badgeList.push(['Finished!', 'is-win']);
     else if (!state.race.active && p.isReady) badgeList.push(['✓ Ready', 'is-ready']);
     badgeList.push([p.shortTag, '']);
 
@@ -941,7 +948,92 @@ window.addEventListener('free4talk:message', (event) => {
   renderAll();
 });
 
+// Roving tabindex fallback only when native focusgroup is unsupported
+if (el.toolbar && !('focusGroup' in window.HTMLElement.prototype)) {
+  const tbItems = Array.from(el.toolbar.querySelectorAll('button'));
+  tbItems.forEach((b, i) => {
+    b.tabIndex = i === 0 ? 0 : -1;
+  });
+  el.toolbar.addEventListener('focusin', (ev) => {
+    if (tbItems.includes(ev.target)) {
+      tbItems.forEach((b) => {
+        b.tabIndex = b === ev.target ? 0 : -1;
+      });
+    }
+  });
+  el.toolbar.addEventListener('keydown', (ev) => {
+    const idx = tbItems.indexOf(document.activeElement);
+    if (idx < 0) return;
+    let nextIdx = -1;
+    if (ev.key === 'ArrowRight') nextIdx = (idx + 1) % tbItems.length;
+    else if (ev.key === 'ArrowLeft')
+      nextIdx = (idx - 1 + tbItems.length) % tbItems.length;
+    else if (ev.key === 'Home') nextIdx = 0;
+    else if (ev.key === 'End') nextIdx = tbItems.length - 1;
+    if (nextIdx >= 0) {
+      ev.preventDefault();
+      tbItems[nextIdx].focus();
+    }
+  });
+}
+
+let tipHideTimer = null;
+const hasNativePopover = Object.hasOwn(window.HTMLElement.prototype, 'popover');
+
+function hideOnboardingTip(persist = true) {
+  if (!el.onboardingTip) return;
+  if (tipHideTimer) {
+    window.clearTimeout(tipHideTimer);
+    tipHideTimer = null;
+  }
+  if (hasNativePopover && typeof el.onboardingTip.hidePopover === 'function') {
+    try {
+      if (el.onboardingTip.matches(':popover-open')) {
+        el.onboardingTip.hidePopover();
+      }
+    } catch (_) {}
+  }
+  el.onboardingTip.hidden = true;
+  if (persist) {
+    appCache.tipDismissed = true;
+    writeAppCache(appCache);
+  }
+}
+
+function showOnboardingTip() {
+  if (!el.onboardingTip || appCache.tipDismissed) return;
+  const hostTarget = room.getInitialHostTargetCsfn();
+  if (hostTarget && el.onboardingTipText) {
+    el.onboardingTipText.textContent =
+      'Joined beside Host! Walk corners to flip gravity 90° · Collect yellow Gems!';
+  }
+  el.onboardingTip.hidden = false;
+  if (hasNativePopover && typeof el.onboardingTip.showPopover === 'function') {
+    try {
+      el.onboardingTip.showPopover();
+    } catch (_) {}
+  }
+  const scheduleTipDismiss = () => {
+    tipHideTimer = window.setTimeout(() => {
+      if (el.onboardingTip && el.onboardingTip.matches(':focus-within')) {
+        scheduleTipDismiss();
+        return;
+      }
+      hideOnboardingTip(true);
+    }, 11000);
+  };
+  scheduleTipDismiss();
+}
+
+if (el.onboardingCloseBtn) {
+  el.onboardingCloseBtn.addEventListener('click', () => {
+    hideOnboardingTip(true);
+    focusCanvas();
+  });
+}
+
 // Register complete before sending READY
+room.setLocalLoading(true, 0);
 free4Talk.sendReady();
 updateHeaderToggles();
 renderAll();
@@ -974,9 +1066,11 @@ async function launchGodotGame() {
       if (total > 0) {
         const pct = Math.min(100, Math.round((current / total) * 100));
         el.progressFill.style.inlineSize = `${Math.max(8, pct)}%`;
-        el.loaderStatus.textContent = `Loading ROTA engine & worlds... ${pct}%`;
+        el.loaderStatus.textContent = `Loading ROTA... ${pct}%`;
+        room.setLocalLoading(true, pct);
+        flushRoomOutbox();
       } else {
-        el.loaderStatus.textContent = 'Initializing WebGL shaders...';
+        el.loaderStatus.textContent = 'Starting WebGL engine...';
       }
     };
 
@@ -1032,7 +1126,10 @@ async function launchGodotGame() {
     ]);
     await engine.start();
 
+    room.setLocalLoading(false, 100);
+    flushRoomOutbox();
     el.loaderOverlay.hidden = true;
+    showOnboardingTip();
     syncWebAudioState();
     focusCanvas();
   } catch (err) {

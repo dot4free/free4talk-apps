@@ -31,13 +31,20 @@
           <span id="race-clock" class="race-clock">0:00</span>
         </div>
 
-        <div class="bar-actions toolbar">
+        <div
+          class="bar-actions toolbar"
+          role="toolbar"
+          focusgroup="toolbar wrap"
+          aria-label="Game and race controls"
+          aria-controls="canvas"
+        >
           <button
             type="button"
             id="mute-btn"
             class="bar-btn is-on"
             aria-pressed="false"
             aria-label="Toggle game sound"
+            title="Toggle game sound"
           >
             <span class="btn-prefix">Sound:</span>
             <span class="btn-ico" aria-hidden="true">🔊</span>
@@ -99,15 +106,16 @@
                 height="56"
                 class="loader-icon"
               />
-              <h2 class="loader-title">ROTA: Room Race</h2>
+              <h2 class="loader-title">ROTA: Bend Gravity</h2>
               <p id="loader-status" class="loader-status">
-                Preparing Godot WebAssembly engine...
+                Joining Room Race...
               </p>
               <div class="progress-track" aria-hidden="true">
                 <div id="progress-fill" class="progress-fill"></div>
               </div>
               <p class="loader-tip">
-                Sound starts on (auto-mutes if minimized).
+                Walk corners to bend gravity 90° · Play solo or race roommates
+                live! Sound starts soft.
               </p>
             </div>
           </div>
@@ -132,6 +140,30 @@
             role="status"
             hidden
           ></div>
+
+          <div
+            id="onboarding-tip"
+            class="onboarding-tip"
+            popover="manual"
+            role="region"
+            aria-label="Quick gameplay tip"
+            hidden
+          >
+            <span id="onboarding-tip-text" class="onboarding-tip-text">
+              Walk corners to bend gravity 90° · Grab the yellow Gem! Move with
+              Arrows/WASD or Touch D-Pad.
+            </span>
+            <button
+              type="button"
+              id="onboarding-close-btn"
+              class="onboarding-close-btn"
+              popovertarget="onboarding-tip"
+              popovertargetaction="hide"
+              aria-label="Close tip"
+            >
+              ✕
+            </button>
+          </div>
         </main>
 
         <aside
